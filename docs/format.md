@@ -287,6 +287,12 @@ the stored number of a value.
 |---|---|---|---|---|---|
 | `temperature` | `climate::temperature` | `I16` | 12, `Year` | stored × 0.1 `°C`, mean air temperature of the part | −32,768 |
 | `rain` | `climate::rain` | `U16` | 12, `Year` | stored × 0.01 `mm/day`, mean rain of the part, snow as the water it melts to, a day being 86,400 s | 65,535 |
+| `biome` | `biome` | `U8` | 1 | a kind: the biome whose name the field's `category_names` give the stored number | 0 |
+
+**Biome** lies on any grid, the ground's for a writer that knows it that finely. A reader
+matches a stored number by the name the file lists for it (`biome::biomes_by_number`) and never
+by this crate's order, so the list may grow or be reordered. A name the reader does not know is
+not known.
 
 **Climate** lies on a grid of its own, coarser than the ground's. The twelve layers are equal
 parts of the year, the first beginning `first_start_year_fraction` of a year after the northern
@@ -327,6 +333,13 @@ Wikipedia's List of rock types as it stood on 2026-12-12, each under one name, w
 **Events**, `material::Event`, stored by number: 1 `nothing`, 2 `folded`, 3 `sheared`,
 4 `stretched`, 5 `sutured`, 6 `underthrust`. `nothing` is a known answer; 0 is not known.
 
+**Biomes**, `biome::Biome`, 15, stored by name: the fourteen terrestrial biomes of Olson et al.
+2001 in the order Ecoregions 2017 numbers them, then `rock and ice`. `tropical moist broadleaf
+forest`, `tropical dry broadleaf forest`, `tropical conifer forest`, `temperate broadleaf and
+mixed forest`, `temperate conifer forest`, `boreal forest`, `tropical grassland and savanna`,
+`temperate grassland and savanna`, `flooded grassland`, `montane grassland`, `tundra`,
+`mediterranean woodland and scrub`, `desert and xeric shrubland`, `mangrove`, `rock and ice`.
+
 ## Limits
 
 | Limit | Value |
@@ -365,6 +378,7 @@ re-exported at the crate root.
 | `material` | the lists |
 | `field` | the field section |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
+| `biome` | the `biome` field and `Biome` |
 | `planet_ground` | a whole planet's ground held at once |
 | `read_at` | `ReadAt`, what `GroundReader` reads from |
 | `test_planet` | the test planet |
@@ -587,6 +601,16 @@ where each block lies. Every read is through `&self`.
 layers and `Year` (`a field classed by is not the year of temperature or of rain`), and two not
 on one grid from one start of the year (`the temperature and the rain are not on one grid from
 one start of the year`).
+
+### `biome`
+
+| Item | Gives |
+|---|---|
+| `Biome`: `ALL`, `.name()`, `Biome::from_name` | the biomes |
+| `NAME`, `NOT_KNOWN` | `biome`, 0 |
+| `description(grid)` | the field's `FieldDescription`, its `category_names` the biomes' names in `Biome::ALL`'s order |
+| `stored(Option<Biome>)` | the stored `u8` in a field of `description`, `NOT_KNOWN` for `None` |
+| `biomes_by_number(&FieldDescription)` | a `Vec<Option<Biome>>` indexed by stored number, by the names the file lists: `None` at 0 and for a name not known |
 
 ### `planet_ground`
 
