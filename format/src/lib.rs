@@ -10,6 +10,8 @@ mod deflate;
 pub mod field;
 pub mod ground;
 pub mod material;
+mod noise;
 pub mod planet;
 pub mod planet_ground;
 pub mod read_at;
+pub mod test_planet;

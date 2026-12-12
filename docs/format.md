@@ -316,6 +316,7 @@ re-exported at the crate root.
 | `field` | the field section |
 | `planet_ground` | a whole planet's ground held at once |
 | `read_at` | `ReadAt`, what `GroundReader` reads from |
+| `test_planet` | the test planet |
 
 ### `cube`
 
@@ -502,7 +503,45 @@ past the column's strata.
 | implemented for | `File`, `[u8]`, `Vec<u8>`, `&R`, `Arc<R>` |
 | `LockedSeekReader::new(impl Read + Seek)` | a `ReadAt` over a seeking reader, one thread at a time behind a lock |
 
+### `test_planet`
+
+A planet for testing readers: noise over a sea at 0, the same strata under every cell but the
+soil, which only land has.
+
+| Item | Does |
+|---|---|
+| `strata(under_sea: bool)` | the strata below, from the top down |
+| `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
+| `planet(name, seed, radius_m, grid)` | the whole planet as a `PlanetGround` |
+| `write(name, seed, radius_m, grid, to)` | the same file byte for byte, a block at a time, never holding the planet |
+
+Recorded traits: `stony` and `carbon`. No bend, wear or strain.
+
+| Stratum | Material | Form | Thickness | Age | Setting | Event |
+|---|---|---|---|---|---|---|
+| soil, on land only | `sandstone` | `sandy loam` | 1.0 m | 0.01 My | `land` | `nothing` |
+| | `sandstone` | `solid` | 800.0 m | 120.0 My | `shelf` | `nothing` |
+| | `limestone` | `solid` | 400.0 m | 200.0 My | `shallow sea` | `folded`, 150.0 My |
+| basement | `granite` | `solid` | not known | 2,500.0 My | `craton` | `nothing` |
+
+The soil's traits are `stony` 1 and `carbon` 2. Ground under 0 gets `salt water` on top by
+`cover_with_sea`.
+
 ## Examples
+
+**`test_planet`** writes the test planet and prints its size, write time, each section and each
+piece's bytes.
+
+`cargo run --release -p wildeplanet-format --example test_planet -- --name test --seed 1 --radius-m 166886 --cells 128 --out .tmp/planets`
+
+| Flag | Default |
+|---|---|
+| `--name <name>`, the planet's and the file's | `test` |
+| `--seed <n>` | 1 |
+| `--radius-km <km>` | 6371 |
+| `--radius-m <m>` | |
+| `--cells <n>`, cells a face side | 128 |
+| `--out <dir>` | `.tmp/planets` |
 
 **`block_sizes`** rewrites a planet in memory with each block side and prints, for each, the bytes
 of its surfaces and two bands, the file's bytes, and the time to read a block to the surface, the
@@ -514,3 +553,30 @@ first band and full depth.
 |---|---|
 | `--first-band-depth-m <m>` | `DEFAULT_FIRST_BAND_DEPTH_M` |
 | `--sides <n,n,...>` | each power of two from 8 up to the face's side or `MAX_BLOCK_SIDE`, whichever is less, that divides the face's side |
+
+## Measurements
+
+### Block side
+
+Measured 2026-12-12 on 32 threads with `block_sizes`, on the test planet at 1,024 cells a face
+(6,291,456 cells), bands cut at 100 m. File is the whole file; read is one block read and decoded
+to full depth.
+
+| Side | File, bytes | Read a block, ms |
+|---|---|---|
+| 16 | 20,667,800 | 0.038 |
+| 32 | 17,024,371 | 0.123 |
+| 64 | 15,830,289 | 0.459 |
+| 128 | 15,550,153 | 1.80 |
+| 256 | 15,168,968 | 7.39 |
+| 1,024 | 15,519,837 | 193 |
+
+### Test planet files
+
+Measured 2026-12-12 on 32 threads with `test_planet`, seed 1, default layout.
+
+| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes |
+|---|---|---|---|---|---|
+| 128 | 352,218 | under 0.1 | 165,283 | 172,441 | 13,080 |
+| 8,192 | 322,024,680 | 12.6 | 118,396,275 | 149,673,362 | 53,575,680 |
+| 16,384 | 973,806,157 | 50.4 | 286,622,707 | 471,469,201 | 214,302,720 |
