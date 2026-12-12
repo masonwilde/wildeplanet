@@ -1,33 +1,18 @@
 //! Reading a planet's ground a block or a tile at a time.
 
-use std::io::{self, Read};
+use std::io;
 use std::ops::Range;
 use std::sync::Arc;
 
-use flate2::bufread::DeflateDecoder;
-
 use super::layout::{GroundLayout, SECTION_NAME, SURFACE_PIECE, bottom_depth_m};
 use super::piece::{Band, Surface};
-use super::write::PIECE_LENGTHS_BYTES;
 use crate::blocks::{BlockId, Tile};
 use crate::bytes::{ByteReader, malformed};
 use crate::columns::Columns;
 use crate::cube::Face;
+use crate::pieces::PieceLocation;
 use crate::planet::{Header, PlanetReader, SectionKind};
 use crate::read_at::{PositionedReader, ReadAt};
-
-/// The most times longer deflate's output inflates than it is, from zlib's own account of the
-/// format. A piece is given no more room than this before it is inflated, so a file cannot ask
-/// for more memory than this many times its own length.
-const MAX_INFLATION_RATIO: usize = 1032;
-
-/// Where a piece lies in the file.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PieceLocation {
-    pub(super) offset: u64,
-    pub(super) deflated_len: u32,
-    pub(super) inflated_len: u32,
-}
 
 /// The bytes one kind of piece takes over the whole planet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,37 +72,18 @@ impl<R: ReadAt> GroundReader<R> {
             .ok_or_else(|| malformed("a planet without ground"))?;
         let mut description = ByteReader(entry.description());
         let layout = GroundLayout::decode(&mut description)?;
-        if description.0.len() / PIECE_LENGTHS_BYTES != layout.piece_count()
-            || description.0.len() % PIECE_LENGTHS_BYTES != 0
-        {
-            return Err(malformed(
-                "the ground's pieces are not those its blocks have",
-            ));
-        }
         let cells = layout.blocks.cells_per_block();
-        let mut offset = entry.offset();
-        let mut piece_locations = Vec::with_capacity(layout.piece_count());
-        for piece in 0..layout.piece_count() {
-            let (deflated_len, inflated_len) = (description.u32()?, description.u32()?);
-            let fits = match piece % layout.pieces_per_block() {
-                SURFACE_PIECE => inflated_len as usize == Surface::encoded_len(cells),
-                _ => u64::from(inflated_len) <= Band::max_encoded_len(cells),
-            };
-            if !fits {
-                return Err(malformed("a piece longer than its block's cells can fill"));
-            }
-            piece_locations.push(PieceLocation {
-                offset,
-                deflated_len,
-                inflated_len,
-            });
-            offset += u64::from(deflated_len);
-        }
-        if offset - entry.offset() != entry.deflated_len {
-            return Err(malformed(
-                "the ground's pieces are not as long as its section",
-            ));
-        }
+        let fits_block = |piece: usize, inflated_len: u32| match piece % layout.pieces_per_block() {
+            SURFACE_PIECE => inflated_len as usize == Surface::encoded_len(cells),
+            _ => u64::from(inflated_len) <= Band::max_encoded_len(cells),
+        };
+        let piece_locations = PieceLocation::decode_all(
+            &mut description,
+            layout.piece_count(),
+            entry.offset(),
+            entry.deflated_len,
+            fits_block,
+        )?;
         let header = planet.header.clone();
         Ok(GroundReader {
             from,
@@ -149,7 +115,10 @@ impl<R: ReadAt> GroundReader<R> {
     /// A block's surface.
     pub fn read_surface(&self, block: BlockId) -> io::Result<Surface> {
         let piece = self.piece_location(block, SURFACE_PIECE)?;
-        Surface::decode(self.layout.blocks.cells_per_block(), &self.inflate(piece)?)
+        Surface::decode(
+            self.layout.blocks.cells_per_block(),
+            &piece.inflate(&self.from)?,
+        )
     }
 
     /// Whether a block has no strata in a band nor in any deeper, said without inflating
@@ -165,7 +134,7 @@ impl<R: ReadAt> GroundReader<R> {
         if piece.inflated_len == 0 {
             return Ok(Band::of_empty_columns(&self.layout));
         }
-        Band::decode(&self.layout, band == 0, &self.inflate(piece)?)
+        Band::decode(&self.layout, band == 0, &piece.inflate(&self.from)?)
     }
 
     /// A block's cells down to a depth: its surface, and unless only that is asked for, each
@@ -233,24 +202,6 @@ impl<R: ReadAt> GroundReader<R> {
     fn piece_location(&self, block: BlockId, piece: usize) -> io::Result<PieceLocation> {
         Ok(self.piece_locations
             [self.layout.blocks.block_index(block)? * self.layout.pieces_per_block() + piece])
-    }
-
-    fn inflate(&self, piece: PieceLocation) -> io::Result<Vec<u8>> {
-        let (deflated_len, inflated_len) =
-            (piece.deflated_len as usize, piece.inflated_len as usize);
-        let mut deflated = vec![0; deflated_len];
-        self.from.read_exact_at(&mut deflated, piece.offset)?;
-        let mut bytes =
-            Vec::with_capacity(inflated_len.min(deflated_len.saturating_mul(MAX_INFLATION_RATIO)));
-        DeflateDecoder::new(deflated.as_slice())
-            .take(piece.inflated_len as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() != inflated_len {
-            return Err(malformed(
-                "a piece does not inflate to what its planet says",
-            ));
-        }
-        Ok(bytes)
     }
 
     /// Each cell's column from the bands' strata one after another, stopping where a stratum's

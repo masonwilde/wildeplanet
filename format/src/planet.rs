@@ -12,7 +12,6 @@ use flate2::read::DeflateDecoder;
 
 use crate::bytes::{ByteReader, encode_text, malformed};
 use crate::deflate::ParallelDeflater;
-use crate::field::{Field, FieldDescription, Values};
 
 /// What a `.wp` file opens with.
 pub const MAGIC: [u8; 8] = *b"wplanet\0";
@@ -149,11 +148,6 @@ impl<W: Write> Write for CountingWriter<W> {
 enum WriterState<W: Write> {
     BetweenSections(CountingWriter<W>),
     InSection {
-        body: ParallelDeflater<CountingWriter<W>>,
-        entry: DirectoryEntry,
-        bytes_wanted: u64,
-    },
-    InPieces {
         to: CountingWriter<W>,
         entry: DirectoryEntry,
     },
@@ -161,7 +155,8 @@ enum WriterState<W: Write> {
     Failed,
 }
 
-/// A `.wp` file written a section at a time, in any order, each whole or in pieces.
+/// A `.wp` file written a section at a time, in any order, each a piece at a time. The ground
+/// is opened by `begin_ground` and a field by `begin_field` or `write_field`.
 pub struct PlanetWriter<W: Write> {
     state: WriterState<W>,
     entries: Vec<DirectoryEntry>,
@@ -185,69 +180,9 @@ impl<W: Write> PlanetWriter<W> {
         })
     }
 
-    /// Writes a field whole.
-    pub fn write_field(&mut self, field: &Field) -> io::Result<()> {
-        self.begin_field(field.description())?;
-        self.write_field_bytes(&field.values().encode())?;
-        self.end_field()
-    }
-
-    /// Opens a field to be written a run of bytes at a time: its stored numbers, little-endian,
-    /// layer after layer in grid order.
-    pub fn begin_field(&mut self, description: &FieldDescription) -> io::Result<()> {
-        let inflated_len = description
-            .inflated_len()
-            .ok_or_else(|| malformed("a field too large to store"))?;
-        self.begin_section(
-            &description.name,
-            SectionKind::Field,
-            description.encode()?,
-            inflated_len,
-        )
-    }
-
-    /// The next bytes of the field under way, refusing more than its description says it holds.
-    pub fn write_field_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.write_section_bytes(bytes)
-    }
-
-    /// Closes the field under way, refusing one short of the bytes its description says.
-    pub fn end_field(&mut self) -> io::Result<()> {
-        self.end_section()
-    }
-
-    /// Opens a section that will hold `inflated_len` bytes, refusing a name already written.
-    pub(crate) fn begin_section(
-        &mut self,
-        name: &str,
-        kind: SectionKind,
-        description: Vec<u8>,
-        inflated_len: u64,
-    ) -> io::Result<()> {
-        self.open_section(name, kind, description, inflated_len, |to, entry| {
-            WriterState::InSection {
-                body: ParallelDeflater::new(to),
-                entry,
-                bytes_wanted: inflated_len,
-            }
-        })
-    }
-
-    /// Opens a section made of pieces each deflated on its own, refusing a name already written.
-    pub(crate) fn begin_pieces(&mut self, name: &str, kind: SectionKind) -> io::Result<()> {
-        self.open_section(name, kind, Vec::new(), 0, |to, entry| {
-            WriterState::InPieces { to, entry }
-        })
-    }
-
-    fn open_section(
-        &mut self,
-        name: &str,
-        kind: SectionKind,
-        description: Vec<u8>,
-        inflated_len: u64,
-        opened: impl FnOnce(CountingWriter<W>, DirectoryEntry) -> WriterState<W>,
-    ) -> io::Result<()> {
+    /// Opens a section, to be written as pieces each deflated on its own, refusing a name
+    /// already written.
+    pub(crate) fn begin_section(&mut self, name: &str, kind: SectionKind) -> io::Result<()> {
         if self.entries.iter().any(|entry| entry.name == name) {
             return Err(malformed("a second section of one name"));
         }
@@ -256,15 +191,15 @@ impl<W: Write> PlanetWriter<W> {
                 let entry = DirectoryEntry {
                     name: name.to_owned(),
                     kind,
-                    inflated_len,
+                    inflated_len: 0,
                     deflated_len: 0,
                     offset: to.written,
-                    description,
+                    description: Vec::new(),
                 };
-                self.state = opened(to, entry);
+                self.state = WriterState::InSection { to, entry };
                 Ok(())
             }
-            state @ (WriterState::InSection { .. } | WriterState::InPieces { .. }) => {
+            state @ WriterState::InSection { .. } => {
                 self.state = state;
                 Err(malformed("a section opened inside another"))
             }
@@ -272,13 +207,13 @@ impl<W: Write> PlanetWriter<W> {
         }
     }
 
-    /// The next piece of the section of pieces under way, already deflated, and how many bytes
-    /// it inflates to.
+    /// The next piece of the section under way, already deflated, and how many bytes it
+    /// inflates to.
     pub(crate) fn write_piece(&mut self, deflated: &[u8], inflated_len: u64) -> io::Result<()> {
         let (to, entry) = match &mut self.state {
-            WriterState::InPieces { to, entry } => (to, entry),
+            WriterState::InSection { to, entry } => (to, entry),
             WriterState::Failed => return Err(malformed(WRITING_FAILED)),
-            _ => return Err(malformed("no section of pieces is under way")),
+            _ => return Err(malformed("no section is under way")),
         };
         entry.inflated_len += inflated_len;
         let written = to.write_all(deflated);
@@ -288,10 +223,10 @@ impl<W: Write> PlanetWriter<W> {
         written
     }
 
-    /// Closes the section of pieces under way with what a reader needs to find and read them.
-    pub(crate) fn end_pieces(&mut self, description: Vec<u8>) -> io::Result<()> {
+    /// Closes the section under way with what a reader needs to find and read its pieces.
+    pub(crate) fn end_section(&mut self, description: Vec<u8>) -> io::Result<()> {
         match std::mem::replace(&mut self.state, WriterState::Failed) {
-            WriterState::InPieces { to, mut entry } => {
+            WriterState::InSection { to, mut entry } => {
                 entry.deflated_len = to.written - entry.offset;
                 entry.description = description;
                 self.entries.push(entry);
@@ -301,57 +236,8 @@ impl<W: Write> PlanetWriter<W> {
             WriterState::Failed => Err(malformed(WRITING_FAILED)),
             state => {
                 self.state = state;
-                Err(malformed("no section of pieces is under way"))
-            }
-        }
-    }
-
-    /// The next bytes of the section under way, refusing more than it said it would hold.
-    pub(crate) fn write_section_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let (body, bytes_wanted) = match &mut self.state {
-            WriterState::InSection {
-                body, bytes_wanted, ..
-            } => (body, bytes_wanted),
-            WriterState::Failed => return Err(malformed(WRITING_FAILED)),
-            _ => return Err(malformed("no section is under way")),
-        };
-        let len = bytes.len() as u64;
-        if len > *bytes_wanted {
-            return Err(malformed("a section filled past its end"));
-        }
-        *bytes_wanted -= len;
-        let written = body.write_all(bytes);
-        if written.is_err() {
-            self.state = WriterState::Failed;
-        }
-        written
-    }
-
-    /// Closes the section under way, refusing one short of what it said it would hold.
-    pub(crate) fn end_section(&mut self) -> io::Result<()> {
-        match std::mem::replace(&mut self.state, WriterState::Failed) {
-            WriterState::InSection {
-                body,
-                mut entry,
-                bytes_wanted: 0,
-            } => {
-                let to = body.finish()?;
-                entry.deflated_len = to.written - entry.offset;
-                self.entries.push(entry);
-                self.state = WriterState::BetweenSections(to);
-                Ok(())
-            }
-            state @ WriterState::InSection { .. } => {
-                self.state = state;
-                Err(malformed(
-                    "a section closed short of what it said it would hold",
-                ))
-            }
-            state @ (WriterState::BetweenSections(_) | WriterState::InPieces { .. }) => {
-                self.state = state;
                 Err(malformed("no section is under way"))
             }
-            WriterState::Failed => Err(malformed(WRITING_FAILED)),
         }
     }
 
@@ -493,30 +379,10 @@ impl<R: Read + Seek> PlanetReader<R> {
         self.entries.iter().find(|entry| entry.name == name)
     }
 
-    /// The field of this name, none where the file holds no field so named.
-    pub fn read_field(&mut self, name: &str) -> io::Result<Option<Field>> {
-        let Some(description) = self.field_description(name)? else {
-            return Ok(None);
-        };
-        let entry = self.entry(name).expect("a described field has an entry");
-        if description.inflated_len() != Some(entry.inflated_len) {
-            return Err(malformed("a field does not fill the grid it names"));
-        }
-        let (offset, deflated_len, inflated_len) =
-            (entry.offset, entry.deflated_len, entry.inflated_len);
+    /// A section's bytes as the file holds them, its pieces still deflated.
+    pub(crate) fn read_section_bytes(&mut self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
         self.from.seek(SeekFrom::Start(offset))?;
-        let deflated = (&mut self.from).take(deflated_len);
-        let bytes = read_to_vec_of_len(&mut DeflateDecoder::new(deflated), inflated_len)?;
-        let values = Values::decode(description.stored_type, &bytes);
-        Field::new(description, values).map(Some)
-    }
-
-    /// What the directory says of a field without inflating it, none where there is no such field.
-    pub fn field_description(&self, name: &str) -> io::Result<Option<FieldDescription>> {
-        self.entry(name)
-            .filter(|entry| entry.kind == SectionKind::Field)
-            .map(|entry| FieldDescription::decode(name, &entry.description))
-            .transpose()
+        read_to_vec_of_len(&mut self.from, len)
     }
 }
 
@@ -536,8 +402,6 @@ pub(crate) mod tests {
     use std::io::Cursor;
 
     use super::*;
-    use crate::cube::CubeGrid;
-    use crate::field::{LayerNames, StoredType};
 
     pub(crate) fn header() -> Header {
         Header {
@@ -554,64 +418,24 @@ pub(crate) mod tests {
         );
     }
 
-    const MONTHS: u32 = 12;
+    const WINDS_KIND: SectionKind = SectionKind::Other(200);
 
-    fn elevation() -> Field {
-        let grid = CubeGrid::new(8);
-        let description = FieldDescription {
-            unit: "m".to_owned(),
-            ..FieldDescription::plain("elevation", grid, StoredType::I16)
-        };
-        Field::new(
-            description,
-            Values::I16(
-                (0..grid.sample_count())
-                    .map(|sample| sample as i16 * 37 - 3000)
-                    .collect(),
-            ),
-        )
-        .unwrap()
+    /// Writes a section of one piece, these bytes as they are, described by these bytes.
+    fn write_section(
+        writer: &mut PlanetWriter<Vec<u8>>,
+        name: &str,
+        piece: &[u8],
+        description: &[u8],
+    ) -> io::Result<()> {
+        writer.begin_section(name, WINDS_KIND)?;
+        writer.write_piece(piece, piece.len() as u64)?;
+        writer.end_section(description.to_vec())
     }
 
-    fn temperature() -> Field {
-        let grid = CubeGrid::new(4);
-        let description = FieldDescription {
-            layer_count: MONTHS,
-            scale: 0.1,
-            no_data: Some(f64::from(i16::MIN)),
-            unit: "°C".to_owned(),
-            layer_names: LayerNames::Year {
-                first_start_year_fraction: 0.0277,
-            },
-            ..FieldDescription::plain("temperature", grid, StoredType::I16)
-        };
-        let values = (0..description.value_count())
-            .map(|index| index as i16 - 400)
-            .collect();
-        Field::new(description, Values::I16(values)).unwrap()
-    }
-
-    fn biome() -> Field {
-        let grid = CubeGrid::new(2);
-        let description = FieldDescription {
-            category_names: vec!["forest".to_owned(), "tundra".to_owned()],
-            ..FieldDescription::plain("biome", grid, StoredType::U8)
-        };
-        Field::new(
-            description,
-            Values::U8(
-                (0..grid.sample_count())
-                    .map(|index| (index % 3) as u8)
-                    .collect(),
-            ),
-        )
-        .unwrap()
-    }
-
-    fn written(fields: &[Field]) -> Vec<u8> {
+    fn written(sections: &[&str]) -> Vec<u8> {
         let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
-        for field in fields {
-            writer.write_field(field).unwrap();
+        for name in sections {
+            write_section(&mut writer, name, name.as_bytes(), &[1, 2, 3]).unwrap();
         }
         writer.finish().unwrap()
     }
@@ -636,9 +460,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_planet_of_several_fields_reads_back_the_same() {
-        let fields = [elevation(), temperature(), biome()];
-        let mut planet = PlanetReader::open(Cursor::new(written(&fields))).unwrap();
+    fn a_planet_of_several_sections_lists_them_as_written_and_hands_each_its_bytes() {
+        let names = ["elevation", "temperature", "biome"];
+        let mut planet = PlanetReader::open(Cursor::new(written(&names))).unwrap();
         assert_eq!(planet.header, header());
         assert_eq!(
             planet
@@ -646,78 +470,24 @@ pub(crate) mod tests {
                 .iter()
                 .map(|entry| entry.name.as_str())
                 .collect::<Vec<_>>(),
-            ["elevation", "temperature", "biome"]
+            names
         );
-        for field in &fields {
-            assert_eq!(
-                planet
-                    .read_field(&field.description().name)
-                    .unwrap()
-                    .as_ref(),
-                Some(field)
-            );
+        for name in names {
+            let entry = planet.entry(name).unwrap().clone();
+            assert_eq!(entry.kind, WINDS_KIND);
+            assert_eq!(entry.description(), [1, 2, 3]);
+            assert_eq!(entry.inflated_len, name.len() as u64);
+            let bytes = planet
+                .read_section_bytes(entry.offset(), entry.deflated_len)
+                .unwrap();
+            assert_eq!(bytes, name.as_bytes());
         }
-        assert_eq!(planet.read_field("rain").unwrap(), None);
-    }
-
-    #[test]
-    fn a_field_is_read_with_the_bytes_of_every_other_section_spoiled() {
-        let fields = [elevation(), temperature(), biome()];
-        let mut bytes = written(&fields);
-        let planet = PlanetReader::open(Cursor::new(bytes.clone())).unwrap();
-        for other in ["elevation", "biome"] {
-            let entry = planet.entry(other).unwrap();
-            bytes[entry.offset as usize..(entry.offset + entry.deflated_len) as usize].fill(0xff);
-        }
-        let mut spoiled = PlanetReader::open(Cursor::new(bytes)).unwrap();
-        assert_eq!(
-            spoiled.read_field("temperature").unwrap(),
-            Some(temperature())
-        );
-        assert!(spoiled.read_field("elevation").is_err());
-    }
-
-    #[test]
-    fn a_field_is_described_without_being_inflated() {
-        let planet = PlanetReader::open(Cursor::new(written(&[temperature()]))).unwrap();
-        assert_eq!(
-            planet.field_description("temperature").unwrap(),
-            Some(temperature().description().clone())
-        );
-        assert_eq!(planet.field_description("rain").unwrap(), None);
-    }
-
-    #[test]
-    fn a_value_is_its_stored_number_scaled_and_no_data_is_none() {
-        let description = temperature().description().clone();
-        let samples_per_layer = description.grid.sample_count();
-        let last_layer = MONTHS as usize - 1;
-        let mut values = vec![0i16; description.value_count()];
-        values[5] = -123;
-        values[6] = i16::MIN;
-        values[last_layer * samples_per_layer + 5] = 77;
-        let field = Field::new(description, Values::I16(values)).unwrap();
-        assert_eq!(field.value(0, 5), Some(-12.3));
-        assert_eq!(field.value(0, 6), None);
-        assert_eq!(field.value(last_layer, 5), Some(7.7));
-        assert_eq!(field.value(last_layer, 6), Some(0.0));
-    }
-
-    #[test]
-    fn a_value_is_asked_only_of_a_sample_and_a_layer_the_field_has() {
-        let field = temperature();
-        let samples_per_layer = field.description().grid.sample_count();
-        let past_the_layer = std::panic::catch_unwind(|| field.value(0, samples_per_layer));
-        assert!(
-            past_the_layer.is_err(),
-            "the next layer's value was handed back"
-        );
-        assert!(std::panic::catch_unwind(|| field.value(MONTHS as usize, 0)).is_err());
+        assert!(planet.entry("rain").is_none());
     }
 
     #[test]
     fn a_file_cut_short_anywhere_is_refused() {
-        let bytes = written(&[elevation(), biome()]);
+        let bytes = written(&["elevation", "biome"]);
         for len in 0..bytes.len() {
             assert!(
                 PlanetReader::open(Cursor::new(&bytes[..len])).is_err(),
@@ -729,61 +499,34 @@ pub(crate) mod tests {
     #[test]
     fn a_second_section_of_one_name_is_refused() {
         let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
-        writer.write_field(&elevation()).unwrap();
-        assert_refused(writer.write_field(&elevation()));
+        write_section(&mut writer, "elevation", &[0], &[]).unwrap();
+        assert_refused(write_section(&mut writer, "elevation", &[0], &[]));
+        write_section(&mut writer, "biome", &[0], &[]).unwrap();
     }
 
     #[test]
-    fn a_section_of_a_kind_the_reader_does_not_know_is_listed_and_passed_over() {
-        let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
-        writer
-            .begin_section("winds", SectionKind::Other(200), vec![1, 2, 3], 5)
-            .unwrap();
-        writer.write_section_bytes(&[9; 5]).unwrap();
-        writer.end_section().unwrap();
-        writer.write_field(&elevation()).unwrap();
-        let mut planet = PlanetReader::open(Cursor::new(writer.finish().unwrap())).unwrap();
+    fn a_section_of_a_kind_the_reader_does_not_know_is_listed_by_its_number() {
+        let planet = PlanetReader::open(Cursor::new(written(&["winds"]))).unwrap();
         assert_eq!(
             planet.entry("winds").map(|entry| entry.kind),
-            Some(SectionKind::Other(200))
+            Some(WINDS_KIND)
         );
-        assert_eq!(planet.read_field("winds").unwrap(), None);
-        assert_eq!(planet.read_field("elevation").unwrap(), Some(elevation()));
-    }
-
-    #[test]
-    fn a_field_written_in_pieces_is_the_file_written_whole() {
-        let field = temperature();
-        let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
-        writer.begin_field(field.description()).unwrap();
-        for piece in field.values().encode().chunks(11) {
-            writer.write_field_bytes(piece).unwrap();
+        for kind in [SectionKind::Field, SectionKind::Ground, WINDS_KIND] {
+            assert_eq!(SectionKind::from_code(kind.code()), kind);
         }
-        writer.end_field().unwrap();
-        assert_eq!(writer.finish().unwrap(), written(&[field]));
     }
 
     #[test]
-    fn a_writer_refuses_a_section_short_past_its_end_or_inside_another() {
+    fn a_writer_refuses_a_section_inside_another_a_piece_outside_one_and_an_open_file() {
         let begin = || PlanetWriter::begin(Vec::new(), &header()).unwrap();
-        let description = elevation().description().clone();
-
-        let mut short = begin();
-        short.begin_field(&description).unwrap();
-        short.write_section_bytes(&[0; 10]).unwrap();
-        assert_refused(short.end_section());
-        assert_refused(short.finish());
-
-        let mut long = begin();
-        long.begin_field(&biome().description().clone()).unwrap();
-        assert_refused(long.write_section_bytes(&[0; 25]));
 
         let mut inside = begin();
-        inside.begin_field(&description).unwrap();
-        assert_refused(inside.begin_field(&biome().description().clone()));
+        inside.begin_section("elevation", WINDS_KIND).unwrap();
+        assert_refused(inside.begin_section("biome", WINDS_KIND));
+        assert_refused(inside.finish());
 
-        assert_refused(begin().write_section_bytes(&[0]));
-        assert_refused(begin().end_section());
+        assert_refused(begin().write_piece(&[0], 1));
+        assert_refused(begin().end_section(Vec::new()));
     }
 
     #[test]
@@ -795,7 +538,7 @@ pub(crate) mod tests {
             .len();
         let mut writer =
             PlanetWriter::begin(FailingWriter { room: opening_len }, &header()).unwrap();
-        writer.begin_pieces("ground", SectionKind::Ground).unwrap();
+        writer.begin_section("ground", SectionKind::Ground).unwrap();
         assert_eq!(
             writer
                 .write_piece(&[0; 4096], 0)
@@ -805,51 +548,21 @@ pub(crate) mod tests {
         );
         let failed = |result: io::Result<()>| result.unwrap_err().to_string();
         assert_eq!(failed(writer.write_piece(&[0], 0)), WRITING_FAILED);
-        assert_eq!(failed(writer.end_pieces(Vec::new())), WRITING_FAILED);
-        assert_eq!(failed(writer.finish().map(|_| ())), WRITING_FAILED);
-
-        let description = elevation().description().clone();
-        let mut writer =
-            PlanetWriter::begin(FailingWriter { room: opening_len }, &header()).unwrap();
-        writer.begin_field(&description).unwrap();
-        writer
-            .write_field_bytes(&elevation().values().encode())
-            .unwrap();
+        assert_eq!(failed(writer.end_section(Vec::new())), WRITING_FAILED);
         assert_eq!(
-            writer.end_field().err().map(|error| error.kind()),
-            Some(io::ErrorKind::StorageFull)
+            failed(writer.begin_section("biome", WINDS_KIND)),
+            WRITING_FAILED
         );
-        assert_eq!(failed(writer.write_field_bytes(&[0])), WRITING_FAILED);
-        assert_eq!(failed(writer.end_field()), WRITING_FAILED);
-        assert_eq!(failed(writer.begin_field(&description)), WRITING_FAILED);
-    }
-
-    #[test]
-    fn a_field_whose_values_do_not_fit_its_description_is_refused() {
-        let description = elevation().description().clone();
-        assert_refused(Field::new(description.clone(), Values::I16(vec![0; 10])));
-        assert_refused(Field::new(
-            description.clone(),
-            Values::U8(vec![0; description.value_count()]),
-        ));
-        let named = FieldDescription {
-            layer_count: 2,
-            layer_names: LayerNames::Named(vec!["gold".to_owned()]),
-            ..description
-        };
-        assert_refused(Field::new(
-            named.clone(),
-            Values::I16(vec![0; named.value_count()]),
-        ));
+        assert_eq!(failed(writer.finish().map(|_| ())), WRITING_FAILED);
     }
 
     #[test]
     fn a_file_that_is_not_a_planet_or_is_of_another_version_is_refused() {
-        let mut other = written(&[biome()]);
+        let mut other = written(&["biome"]);
         other[0] = b'x';
         assert_refused(PlanetReader::open(Cursor::new(other)));
         for version in [VERSION - 1, VERSION + 1] {
-            let mut bytes = written(&[biome()]);
+            let mut bytes = written(&["biome"]);
             bytes[MAGIC.len()..MAGIC.len() + size_of::<u32>()]
                 .copy_from_slice(&u32::to_le_bytes(version));
             assert_refused(PlanetReader::open(Cursor::new(bytes)));

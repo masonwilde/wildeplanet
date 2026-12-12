@@ -3,13 +3,13 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use super::layout::SURFACE_PIECE;
-use super::write::PIECE_LENGTHS_BYTES;
 use super::*;
 use crate::blocks::{BlockId, DEFAULT_BLOCK_SIDE, MAX_BLOCK_SIDE, Tile};
 use crate::columns::tests::{basement, bent, folded_limestone, recorded_traits, sea, soil};
 use crate::columns::{ColumnState, NameTable, RecordedTraits, Stratum};
 use crate::cube::{CubeGrid, Face};
 use crate::material::{Form, Material};
+use crate::pieces::PIECE_LENGTHS_BYTES;
 use crate::planet::tests::{assert_refused, header};
 use crate::planet::{PlanetReader, PlanetWriter, SectionKind};
 use crate::read_at::{LockedSeekReader, ReadAt};
@@ -857,10 +857,10 @@ fn ground_section(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
 fn file_of_ground(description: Vec<u8>, section: &[u8]) -> Vec<u8> {
     let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
     writer
-        .begin_pieces(SECTION_NAME, SectionKind::Ground)
+        .begin_section(SECTION_NAME, SectionKind::Ground)
         .unwrap();
     writer.write_piece(section, 0).unwrap();
-    writer.end_pieces(description).unwrap();
+    writer.end_section(description).unwrap();
     writer.finish().unwrap()
 }
 

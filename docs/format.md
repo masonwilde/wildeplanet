@@ -32,7 +32,7 @@ cells.
 | name | text | no |
 | seed | `u32` | no |
 | radius, metres | `u32` | no |
-| sections, one after another | | each in its kind's way |
+| sections, one after another | | each piece of a section on its own |
 | directory | | one stream |
 | where the directory starts | `u64` | no |
 | `wplanend` | 8 | no |
@@ -211,9 +211,9 @@ off at the planet's present.
 | `block_side` not a power of two up to 1,024 that divides the grid | `a block's side is not a power of two that divides its grid's` |
 | band tops not finite, not over 0, not deepening, or over 255 bands | `the bands do not deepen from the ground` |
 | a name list over 255, an empty name or a name twice | `more names in one planet than a byte numbers`, `a name that is empty or listed twice` |
-| piece lengths not one pair for every piece | `the ground's pieces are not those its blocks have` |
+| piece lengths not one pair for every piece | `a section's pieces are not those its blocks have` |
 | a surface piece not inflating to N × 4 bytes, or a band piece over what N cells of 255 strata fill | `a piece longer than its block's cells can fill` |
-| piece lengths not summing to the section's | `the ground's pieces are not as long as its section` |
+| piece lengths not summing to the section's | `a section's pieces are not as long as its section` |
 
 **Refused on reading a piece:**
 
@@ -231,14 +231,20 @@ it is inflated.
 
 ## A field
 
-One section of kind 1, deflated as one stream: each sample of the first layer in grid order, then
-the second layer, and so on, in the stored type.
+One section of kind 1, named for the field. One value a sample of a grid of its own, in one layer
+or several.
+
+**Blocks.** The field's grid is cut into blocks by the ground's rule, so a field on the ground's
+grid has the ground's blocks. Each block is one piece, its own deflate stream: the block's values
+in the first layer, in the block's cell order, then the second layer, and so on, in the stored
+type. The pieces lie in the section in block order with nothing between them.
 
 **The description:**
 
 | Part | Bytes |
 |---|---|
 | grid, `cells_per_side` | `u32` |
+| `block_side`, cells | `u32` |
 | `layer_count` | `u32` |
 | `stored_type`: 1 `U8`, 2 `I16`, 3 `U16`, 4 `F32` | `u8` |
 | `scale` | `f64` |
@@ -250,13 +256,27 @@ the second layer, and so on, in the stored type.
 | for `Year`, `first_start_year_fraction`: the share of a year after the northern winter solstice the first layer begins | `f64` |
 | for `Named`, a count and each layer's name | `u16`, then texts |
 | `category_names`: a count and the name of each stored number from 1 up; 0 for a measure | `u16`, then texts |
+| for each block in order: its piece's length in the file, length inflated | `u32`, `u32` |
 
 A sample's value is stored × `scale` + `offset`, or no data where the stored number equals
 `no_data`.
 
-**Refused:** an unknown stored type, an unknown `layer_names` code, `Named` names not as many as
-`layer_count`, a field whose bytes overflow `u64` or `usize`, bytes after the description, values
-not filling the grid in every layer.
+**Refused on opening a field:**
+
+| Refused | Error text |
+|---|---|
+| an unknown stored type | `a field stored as no type a reader knows` |
+| an unknown `layer_names` code | `a field whose layers no reader knows` |
+| `Named` names not as many as `layer_count` | `a field names more or fewer layers than it holds` |
+| `block_side` not a power of two up to 1,024 that divides the grid | `a block's side is not a power of two that divides its grid's` |
+| a block of every layer over `u32::MAX` bytes | `a field of more layers than a block's piece holds` |
+| piece lengths not one pair for every block | `a section's pieces are not those its blocks have` |
+| a piece not inflating to cells × layers × the stored type's bytes | `a piece longer than its block's cells can fill` |
+| piece lengths not summing to the section's | `a section's pieces are not as long as its section` |
+
+**Refused on reading a field whole:** one too large for memory to count (`a field too large to
+hold whole`), and one whose pieces say they inflate to more than 1,032 times the section's bytes
+(`a field holds more than its bytes could inflate to`), before room is made for it.
 
 ## The lists
 
@@ -300,6 +320,9 @@ The directory bounds a planet's blocks (worked out, not measured):
 - With blocks of 64 a side, a face of 32,768 cells fits and one of 65,536 does not.
 - `PlanetWriter::begin_ground` refuses a layout over the limit before any block is written:
   `more blocks than a directory can list`.
+- A field lists one piece a block, 8 bytes each: 786,432 bytes a field at 8,192 a face and
+  12.6 MB at 32,768. Beside the ground's 37.7 MB at 32,768 a face, two fields on that grid fit
+  under the 64 MiB and a third does not.
 
 ## The crate
 
@@ -358,16 +381,17 @@ re-exported at the crate root.
 | `SectionKind::{Field, Ground, Other(u8)}` | a section's kind |
 | `DirectoryEntry { name, kind, inflated_len, deflated_len }` | a section as listed |
 | `PlanetWriter::begin(to, &Header)` | starts a file |
-| `.write_field(&Field)`, or `.begin_field(&FieldDescription)`, `.write_field_bytes(&[u8])`, `.end_field()` | writes a field whole or in runs of bytes |
+| `.write_field(&Field)` | writes a field held whole |
+| `.begin_field(FieldDescription)` | opens a field, giving a `FieldWriter` |
 | `.begin_ground(GroundLayout)` | opens the ground, giving a `GroundWriter` |
 | `.finish()` | writes the directory and tail, giving back the writer |
 | `PlanetReader::open(impl Read + Seek)` | reads the header and directory, no section |
 | `.header`, `.entries()`, `.entry(name)` | what it holds |
-| `.read_field(name)`, `.field_description(name)` | a field, or its description alone; `None` where there is no such field |
+| `.read_field(name)`, `.field_description(name)` | a field held whole, or its description alone; `None` where there is no such field |
 
-A writer refuses a second section of one name, a section opened inside another, a field filled
-past or closed short of its length, and finishing with a section open. After a failed write it
-refuses every later call: `a planet whose writing failed`.
+A writer refuses a second section of one name, a section opened inside another, and finishing
+with a section open. After a failed write it refuses every later call: `a planet whose writing
+failed`.
 
 ### `ground`
 
@@ -481,10 +505,41 @@ past the column's strata.
 |---|---|
 | `StoredType::{U8, I16, U16, F32}`, `.size_bytes()` | the stored type |
 | `LayerNames::{Plain, Year { first_start_year_fraction }, Named(Vec<String>)}` | what the layers are |
-| `FieldDescription { name, grid, layer_count, stored_type, scale, offset, no_data, unit, layer_names, category_names }` | the description |
-| `FieldDescription::plain(name, grid, stored_type)`, `.value_count()` | one layer, scale 1, offset 0; how many stored numbers |
-| `Values::{U8, I16, U16, F32}`, `.stored_type()`, `.len()`, `.is_empty()`, `.raw_value(index)` | stored numbers, layer after layer |
-| `Field::new(description, values)`, `.description()`, `.values()`, `.value(layer, sample)` | a field; a value, `None` for no data, panicking past its layers or samples |
+| `FieldDescription { name, blocks, layer_count, stored_type, scale, offset, no_data, unit, layer_names, category_names }` | the description, `blocks` a `BlockLayout` |
+| `FieldDescription::plain(name, grid, stored_type)` | one layer, scale 1, offset 0, the default blocks |
+| `.value_count()`, `.block_value_count()`, `.value_of(raw_value)` | stored numbers in the field and in a block; the value a stored number stands for, `None` for no data |
+| `Values::{U8, I16, U16, F32}`, `Values::zeroed(stored_type, len)`, `.stored_type()`, `.len()`, `.is_empty()`, `.raw_value(index)`, `.values_at(indices)` | stored numbers, layer after layer |
+| `Field::new(description, values)`, `.description()`, `.values()` | a field held whole, each layer in grid order |
+| `.value(layer, sample)` | a value, `None` for no data, panicking past its layers or samples |
+| `.block_values(BlockId)` | one block's values as the file stores them |
+
+**Reading.** `FieldReader` opens from any `ReadAt`, reads the description once and holds only
+where each block lies. Every read is through `&self`.
+
+| Call | Gives |
+|---|---|
+| `FieldReader::open(from, name)` | the reader, `None` where the file has no field so named |
+| `.description()` | the description |
+| `.read_block(BlockId)` | the block's `Values`: layer after layer, each in the block's cell order |
+| `.read_tile(Tile, on_patch)` | the tile's cells as one `FieldPatch { face, first_row, first_column, row_count, column_count, values }` a block, in block order, each layer row by row |
+| `.read_field()` | the whole `Field` |
+
+**Writing.**
+
+| Call | Does |
+|---|---|
+| `PlanetWriter::begin_field(description)` | opens the field |
+| `FieldWriter::write_block(&Values)` | writes the next block in `BlockLayout::block_ids` order |
+| `FieldWriter::write_every_block(block_values)` | calls `block_values(BlockId)` for every block, deflating across threads a batch at a time, and writes them in order |
+| `FieldWriter::description()`, `FieldWriter::finish()` | the description; closes the field |
+
+| Refused | Error text |
+|---|---|
+| a block's values of another type or count | `a block's values are not those a block of its field holds` |
+| a block past the last | `more blocks than the field has` |
+| `write_every_block` after a block was written | `every block asked for of a field with blocks written` |
+| `finish` short of the blocks | `the field is short of its blocks` |
+| more blocks than the directory lists | `more blocks than a directory can list` |
 
 ### `planet_ground`
 

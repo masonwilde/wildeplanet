@@ -1,10 +1,24 @@
 //! A field of a `.wp` file: one value for each sample of a grid of its own, in one layer or
 //! several, with everything a reader needs to read it said beside it in the file's directory.
+//!
+//! A field is stored in blocks, the squares its grid is cut into by the rule the ground's is
+//! (`blocks`), each block's values in every layer deflated together as one piece. A reader
+//! takes a block or a tile at a time ([`FieldReader`]) or the field whole ([`Field`]).
+
+mod read;
+mod write;
+
+#[cfg(test)]
+mod tests;
 
 use std::io;
 
+use crate::blocks::{BlockId, BlockLayout};
 use crate::bytes::{ByteReader, decode_numbers, encode_text, malformed};
 use crate::cube::{CubeGrid, Face};
+
+pub use read::{FieldPatch, FieldReader};
+pub use write::FieldWriter;
 
 /// The number type a field's values are stored as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +81,8 @@ impl LayerNames {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldDescription {
     pub name: String,
-    pub grid: CubeGrid,
+    /// The field's grid and the blocks it is stored in.
+    pub blocks: BlockLayout,
     pub layer_count: u32,
     pub stored_type: StoredType,
     /// A sample's value is its stored number times `scale` plus `offset`.
@@ -83,11 +98,12 @@ pub struct FieldDescription {
 }
 
 impl FieldDescription {
-    /// One layer of a measure stored as it is, with no data value and no unit.
+    /// One layer of a measure stored as it is, with no data value and no unit, in the blocks a
+    /// grid is given unless it says otherwise.
     pub fn plain(name: &str, grid: CubeGrid, stored_type: StoredType) -> FieldDescription {
         FieldDescription {
             name: name.to_owned(),
-            grid,
+            blocks: BlockLayout::new(grid),
             layer_count: 1,
             stored_type,
             scale: 1.0,
@@ -104,23 +120,34 @@ impl FieldDescription {
         usize::try_from(self.wide_value_count()).unwrap_or(usize::MAX)
     }
 
+    /// How many stored numbers one block holds, every layer together.
+    pub fn block_value_count(&self) -> usize {
+        self.blocks
+            .cells_per_block()
+            .saturating_mul(self.layer_count as usize)
+    }
+
     /// The count of stored numbers in a type no description overflows.
     fn wide_value_count(&self) -> u128 {
-        let cells_per_side = u128::from(self.grid.cells_per_side());
+        let cells_per_side = u128::from(self.blocks.grid.cells_per_side());
         Face::ALL.len() as u128 * cells_per_side * cells_per_side * u128::from(self.layer_count)
     }
 
-    /// How many bytes the field's values take, none for a field too large for a file to hold.
-    pub(crate) fn inflated_len(&self) -> Option<u64> {
-        let bytes = self.wide_value_count() * self.stored_type.size_bytes() as u128;
-        u64::try_from(bytes)
-            .ok()
-            .filter(|&len| usize::try_from(len).is_ok())
+    /// How many bytes the field's values take held whole, none for more than memory counts.
+    fn len_bytes(&self) -> Option<usize> {
+        usize::try_from(self.wide_value_count() * self.stored_type.size_bytes() as u128).ok()
+    }
+
+    /// How many bytes a block's piece inflates to, none for more than a piece's length says.
+    pub(crate) fn block_len_bytes(&self) -> Option<u32> {
+        self.block_value_count()
+            .checked_mul(self.stored_type.size_bytes())
+            .and_then(|len| u32::try_from(len).ok())
     }
 
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&self.grid.cells_per_side().to_le_bytes());
+        self.blocks.encode(&mut bytes);
         bytes.extend_from_slice(&self.layer_count.to_le_bytes());
         bytes.push(self.stored_type.code());
         bytes.extend_from_slice(&self.scale.to_le_bytes());
@@ -145,32 +172,30 @@ impl FieldDescription {
         Ok(bytes)
     }
 
-    pub(crate) fn decode(name: &str, bytes: &[u8]) -> io::Result<FieldDescription> {
-        let mut rest = ByteReader(bytes);
-        let grid = CubeGrid::decode(&mut rest)?;
-        let layer_count = rest.u32()?;
-        let stored_type = StoredType::from_code(rest.u8()?)
+    /// The description these bytes begin with. What follows it is left unread: how long each
+    /// block's piece is.
+    pub(crate) fn decode(name: &str, from: &mut ByteReader<'_>) -> io::Result<FieldDescription> {
+        let blocks = BlockLayout::decode(from)?;
+        let layer_count = from.u32()?;
+        let stored_type = StoredType::from_code(from.u8()?)
             .ok_or_else(|| malformed("a field stored as no type a reader knows"))?;
-        let scale = rest.f64()?;
-        let offset = rest.f64()?;
-        let has_no_data = rest.u8()? != 0;
-        let no_data = Some(rest.f64()?).filter(|_| has_no_data);
-        let unit = rest.text()?;
-        let layer_names = match rest.u8()? {
+        let scale = from.f64()?;
+        let offset = from.f64()?;
+        let has_no_data = from.u8()? != 0;
+        let no_data = Some(from.f64()?).filter(|_| has_no_data);
+        let unit = from.text()?;
+        let layer_names = match from.u8()? {
             LayerNames::PLAIN_CODE => LayerNames::Plain,
             LayerNames::YEAR_CODE => LayerNames::Year {
-                first_start_year_fraction: rest.f64()?,
+                first_start_year_fraction: from.f64()?,
             },
-            LayerNames::NAMED_CODE => LayerNames::Named(decode_texts(&mut rest)?),
+            LayerNames::NAMED_CODE => LayerNames::Named(decode_texts(from)?),
             _ => return Err(malformed("a field whose layers no reader knows")),
         };
-        let category_names = decode_texts(&mut rest)?;
-        if !rest.is_empty() {
-            return Err(malformed("a field's description holds more than a field's"));
-        }
+        let category_names = decode_texts(from)?;
         FieldDescription {
             name: name.to_owned(),
-            grid,
+            blocks,
             layer_count,
             stored_type,
             scale,
@@ -183,11 +208,14 @@ impl FieldDescription {
         .validate()
     }
 
-    /// Refuses a field that names more or fewer layers than it holds, and one too large for a
-    /// file to hold.
+    /// Refuses a field whose blocks do not cut its grid, one of more layers than a block's
+    /// piece holds, and one that names more or fewer layers than it holds.
     pub(crate) fn validate(self) -> io::Result<FieldDescription> {
-        if self.inflated_len().is_none() {
-            return Err(malformed("a field too large to store"));
+        self.blocks.validate()?;
+        if self.block_len_bytes().is_none() {
+            return Err(malformed(
+                "a field of more layers than a block's piece holds",
+            ));
         }
         match &self.layer_names {
             LayerNames::Named(names) if names.len() != self.layer_count as usize => Err(malformed(
@@ -195,6 +223,18 @@ impl FieldDescription {
             )),
             _ => Ok(self),
         }
+    }
+
+    /// Where a block's values stand among the whole field's: layer after layer, each the
+    /// block's cells in the block's order.
+    fn block_value_indices(&self, block: BlockId) -> impl Iterator<Item = usize> + use<> {
+        let blocks = self.blocks;
+        let samples_per_layer = blocks.grid.sample_count();
+        (0..self.layer_count as usize).flat_map(move |layer| {
+            blocks.block_cells(block).map(move |(row, column)| {
+                layer * samples_per_layer + blocks.grid.sample_index(block.face, row, column)
+            })
+        })
     }
 }
 
@@ -208,7 +248,8 @@ fn decode_texts(from: &mut ByteReader<'_>) -> io::Result<Vec<String>> {
     (0..from.u16()?).map(|_| from.text()).collect()
 }
 
-/// A field's stored numbers, layer after layer, each in grid order.
+/// Stored numbers of one type: a whole field's, layer after layer, each in grid order, or one
+/// block's, layer after layer, each in the block's order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Values {
     U8(Vec<u8>),
@@ -218,6 +259,16 @@ pub enum Values {
 }
 
 impl Values {
+    /// This many values of a type, each nought.
+    pub fn zeroed(stored_type: StoredType, len: usize) -> Values {
+        match stored_type {
+            StoredType::U8 => Values::U8(vec![0; len]),
+            StoredType::I16 => Values::I16(vec![0; len]),
+            StoredType::U16 => Values::U16(vec![0; len]),
+            StoredType::F32 => Values::F32(vec![0.0; len]),
+        }
+    }
+
     pub fn stored_type(&self) -> StoredType {
         match self {
             Values::U8(_) => StoredType::U8,
@@ -250,6 +301,33 @@ impl Values {
         }
     }
 
+    /// The values at these places, in the places' order.
+    pub fn values_at(&self, indices: impl Iterator<Item = usize>) -> Values {
+        match self {
+            Values::U8(values) => Values::U8(indices.map(|index| values[index]).collect()),
+            Values::I16(values) => Values::I16(indices.map(|index| values[index]).collect()),
+            Values::U16(values) => Values::U16(indices.map(|index| values[index]).collect()),
+            Values::F32(values) => Values::F32(indices.map(|index| values[index]).collect()),
+        }
+    }
+
+    /// Sets the values at these places to another's values, in order. Panics for values of
+    /// another type.
+    fn set_values_at(&mut self, indices: impl Iterator<Item = usize>, from: &Values) {
+        fn set<T: Copy>(into: &mut [T], indices: impl Iterator<Item = usize>, from: &[T]) {
+            indices
+                .zip(from)
+                .for_each(|(index, &value)| into[index] = value);
+        }
+        match (self, from) {
+            (Values::U8(into), Values::U8(from)) => set(into, indices, from),
+            (Values::I16(into), Values::I16(from)) => set(into, indices, from),
+            (Values::U16(into), Values::U16(from)) => set(into, indices, from),
+            (Values::F32(into), Values::F32(from)) => set(into, indices, from),
+            _ => panic!("values of two types"),
+        }
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         match self {
             Values::U8(values) => values.clone(),
@@ -278,7 +356,7 @@ impl Values {
     }
 }
 
-/// A field with its values.
+/// A field with its values, held whole.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     description: FieldDescription,
@@ -286,16 +364,41 @@ pub struct Field {
 }
 
 impl Field {
-    /// A field of these values, refusing values that are not of the type the description
-    /// stores, do not fill its grid in every layer, or whose named layers are not as many as
-    /// it holds.
+    /// A field of these values, layer after layer, each in grid order, refusing values that are
+    /// not of the type the description stores, do not fill its grid in every layer, or whose
+    /// named layers are not as many as it holds.
     pub fn new(description: FieldDescription, values: Values) -> io::Result<Field> {
         let description = description.validate()?;
+        if description.len_bytes().is_none() {
+            return Err(malformed("a field too large to hold whole"));
+        }
         if values.stored_type() != description.stored_type {
             return Err(malformed("a field's values are not of the type it stores"));
         }
         if values.len() != description.value_count() {
             return Err(malformed("a field does not fill the grid it names"));
+        }
+        Ok(Field {
+            description,
+            values,
+        })
+    }
+
+    /// The field whose blocks hold these values, asked for block by block in the blocks' order.
+    pub(crate) fn from_blocks(
+        description: FieldDescription,
+        mut block_values: impl FnMut(BlockId) -> io::Result<Values>,
+    ) -> io::Result<Field> {
+        let len = description
+            .len_bytes()
+            .map(|_| description.value_count())
+            .ok_or_else(|| malformed("a field too large to hold whole"))?;
+        let mut values = Values::zeroed(description.stored_type, len);
+        for block in description.blocks.block_ids() {
+            values.set_values_at(
+                description.block_value_indices(block),
+                &block_values(block)?,
+            );
         }
         Ok(Field {
             description,
@@ -312,78 +415,33 @@ impl Field {
         &self.values
     }
 
+    /// One block's values as the file stores them: layer after layer, each the block's cells
+    /// in the block's order.
+    pub fn block_values(&self, block: BlockId) -> Values {
+        self.values
+            .values_at(self.description.block_value_indices(block))
+    }
+
     /// The value at a sample of one layer, none where the sample stores no data. Panics for a
     /// layer or a sample the field does not have.
     pub fn value(&self, layer: usize, sample: usize) -> Option<f64> {
-        let samples_per_layer = self.description.grid.sample_count();
+        let samples_per_layer = self.description.blocks.grid.sample_count();
         assert!(sample < samples_per_layer, "a field has no sample {sample}");
         assert!(
             layer < self.description.layer_count as usize,
             "a field has no layer {layer}"
         );
-        let raw = self.values.raw_value(layer * samples_per_layer + sample);
-        let is_no_data = self
-            .description
-            .no_data
-            .is_some_and(|no_data| raw == no_data || (raw.is_nan() && no_data.is_nan()));
-        (!is_no_data).then(|| raw * self.description.scale + self.description.offset)
+        self.description
+            .value_of(self.values.raw_value(layer * samples_per_layer + sample))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_description_of_a_field_too_large_to_store_is_refused() {
-        let huge = FieldDescription {
-            layer_count: u32::MAX,
-            ..FieldDescription::plain("huge", CubeGrid::new(u32::MAX), StoredType::F32)
-        };
-        let decoded = FieldDescription::decode("huge", &huge.encode().unwrap());
-        assert_eq!(
-            decoded.err().map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidData)
-        );
-        assert!(Field::new(huge, Values::F32(Vec::new())).is_err());
-    }
-
-    #[test]
-    fn a_description_cut_short_or_of_a_type_or_layers_no_reader_knows_is_refused() {
-        let refused = |bytes: &[u8]| {
-            FieldDescription::decode("field", bytes)
-                .err()
-                .map(|error| error.kind())
-                == Some(io::ErrorKind::InvalidData)
-        };
-        let description = FieldDescription {
-            layer_count: 2,
-            layer_names: LayerNames::Named(vec!["gold".to_owned(), "tin".to_owned()]),
-            ..FieldDescription::plain("field", CubeGrid::new(4), StoredType::U16)
-        };
-        let bytes = description.encode().unwrap();
-        assert_eq!(
-            FieldDescription::decode("field", &bytes).unwrap(),
-            description
-        );
-        assert!((0..bytes.len()).all(|len| refused(&bytes[..len])));
-
-        assert!(refused(&[bytes.clone(), vec![0]].concat()));
-        let mut no_cells = bytes.clone();
-        no_cells[..size_of::<u32>()].fill(0);
-        assert!(refused(&no_cells));
-
-        let type_code_offset = 2 * size_of::<u32>();
-        let mut unknown_type = bytes.clone();
-        unknown_type[type_code_offset] = StoredType::ALL.len() as u8 + 1;
-        assert!(refused(&unknown_type));
-
-        let plain = FieldDescription::plain("field", CubeGrid::new(4), StoredType::U16)
-            .encode()
-            .unwrap();
-        let layer_names_code_offset = plain.len() - 1 - size_of::<u16>();
-        let mut unknown_layers = plain;
-        unknown_layers[layer_names_code_offset] = u8::MAX;
-        assert!(refused(&unknown_layers));
+impl FieldDescription {
+    /// The value a stored number stands for, none for the number that means no data.
+    pub fn value_of(&self, raw_value: f64) -> Option<f64> {
+        let is_no_data = self.no_data.is_some_and(|no_data| {
+            raw_value == no_data || (raw_value.is_nan() && no_data.is_nan())
+        });
+        (!is_no_data).then(|| raw_value * self.scale + self.offset)
     }
 }

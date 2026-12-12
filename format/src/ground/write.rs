@@ -3,25 +3,13 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use flate2::Compression;
-use flate2::write::DeflateEncoder;
-
 use super::layout::{GroundLayout, SECTION_NAME, bottom_depth_m};
 use super::piece::{Band, Surface};
 use crate::blocks::BlockId;
 use crate::bytes::malformed;
 use crate::columns::{Column, ColumnState, Columns, Stratum};
-use crate::deflate::{map_in_parallel, thread_count};
-use crate::planet::{MAX_DIRECTORY_BYTES, PlanetWriter, SectionKind};
-
-/// The bytes the section's description takes for a piece: how long it is deflated and
-/// inflated, a `u32` each.
-pub(super) const PIECE_LENGTHS_BYTES: usize = 2 * size_of::<u32>();
-
-/// How many blocks a thread fills and deflates before the file takes them, so a thread is
-/// started for several blocks and not for one. Measured on the test planet at 8,192 cells a
-/// face (2026-12-12): 98,304 blocks in 12.6 s on 32 threads, at most 4.1 ms a block.
-const BLOCKS_PER_THREAD: usize = 8;
+use crate::pieces::{DeflatedPiece, check_directory_lists, map_blocks_in_batches};
+use crate::planet::{PlanetWriter, SectionKind};
 
 /// One block's cells being gathered for writing, row by row.
 #[derive(Clone, Debug)]
@@ -99,7 +87,7 @@ impl Block {
         let mut bytes = Vec::new();
         self.surface.encode(&mut bytes);
         let mut pieces = Vec::with_capacity(self.layout.pieces_per_block());
-        pieces.push(deflate_piece(&bytes)?);
+        pieces.push(DeflatedPiece::new(&bytes)?);
         // A band stored as no bytes reads as having nothing deeper, so one is stored that way
         // only when no deeper band has strata either.
         let deepest_stored = self
@@ -114,7 +102,7 @@ impl Block {
             }
             bytes.clear();
             band.encode(&mut bytes, index == 0);
-            pieces.push(deflate_piece(&bytes)?);
+            pieces.push(DeflatedPiece::new(&bytes)?);
         }
         Ok(DeflatedBlock {
             layout: self.layout.clone(),
@@ -172,27 +160,6 @@ fn push_column(
     Ok(())
 }
 
-/// One piece of a block deflated, and how many bytes it inflates to. A piece with nothing in it
-/// is no bytes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct DeflatedPiece {
-    deflated: Vec<u8>,
-    inflated_len: u32,
-}
-
-fn deflate_piece(bytes: &[u8]) -> io::Result<DeflatedPiece> {
-    let too_long = || malformed("a block's piece too long to store");
-    let inflated_len = u32::try_from(bytes.len()).map_err(|_| too_long())?;
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(bytes)?;
-    let deflated = encoder.finish()?;
-    u32::try_from(deflated.len()).map_err(|_| too_long())?;
-    Ok(DeflatedPiece {
-        deflated,
-        inflated_len,
-    })
-}
-
 /// A block ready to be written into a ground of the layout it was gathered for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeflatedBlock {
@@ -217,14 +184,8 @@ impl<W: Write> PlanetWriter<W> {
         let layout = layout.validate()?;
         let mut description = Vec::new();
         layout.encode(&mut description)?;
-        let description_len = layout
-            .piece_count()
-            .checked_mul(PIECE_LENGTHS_BYTES)
-            .and_then(|len| len.checked_add(description.len()));
-        if description_len.is_none_or(|len| len as u64 > MAX_DIRECTORY_BYTES) {
-            return Err(malformed("more blocks than a directory can list"));
-        }
-        self.begin_pieces(SECTION_NAME, SectionKind::Ground)?;
+        check_directory_lists(layout.piece_count(), description.len())?;
+        self.begin_section(SECTION_NAME, SectionKind::Ground)?;
         Ok(GroundWriter {
             writer: self,
             layout,
@@ -250,10 +211,7 @@ impl<W: Write> GroundWriter<'_, W> {
         for piece in &block.pieces {
             self.writer
                 .write_piece(&piece.deflated, u64::from(piece.inflated_len))?;
-            self.description
-                .extend_from_slice(&(piece.deflated.len() as u32).to_le_bytes());
-            self.description
-                .extend_from_slice(&piece.inflated_len.to_le_bytes());
+            piece.encode_lengths(&mut self.description);
         }
         self.pieces_written += block.pieces.len();
         Ok(())
@@ -274,20 +232,17 @@ impl<W: Write> GroundWriter<'_, W> {
             ));
         }
         let layout = self.layout.clone();
-        let blocks: Vec<BlockId> = layout.blocks.block_ids().collect();
-        let threads = thread_count();
-        let deflate_block = |block: &mut Block, &id: &BlockId| {
+        let deflate_block = |block: &mut Block, id: BlockId| {
             block.clear();
             fill_block(id, block)?;
             block.deflate()
         };
-        for batch in blocks.chunks(threads * BLOCKS_PER_THREAD) {
-            let deflated = map_in_parallel(batch, threads, || Block::new(&layout), deflate_block);
-            deflated
-                .into_iter()
-                .try_for_each(|block| self.write_block(&block?))?;
-        }
-        Ok(())
+        map_blocks_in_batches(
+            &layout.blocks,
+            || Block::new(&layout),
+            deflate_block,
+            |block| self.write_block(&block),
+        )
     }
 
     /// Closes the ground, refusing one short of its blocks.
@@ -295,6 +250,6 @@ impl<W: Write> GroundWriter<'_, W> {
         if self.pieces_written != self.layout.piece_count() {
             return Err(malformed("the ground is short of its blocks"));
         }
-        self.writer.end_pieces(self.description)
+        self.writer.end_section(self.description)
     }
 }
