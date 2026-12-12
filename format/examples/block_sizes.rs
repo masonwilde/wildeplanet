@@ -12,9 +12,8 @@ use std::fs;
 use std::io::BufReader;
 use std::time::Instant;
 
-use wildeplanet_format::ground::{
-    DEFAULT_FIRST_BAND_DEPTH_M, Depth, GroundLayout, GroundReader, MAX_BLOCK_SIDE,
-};
+use wildeplanet_format::blocks::MAX_BLOCK_SIDE;
+use wildeplanet_format::ground::{DEFAULT_FIRST_BAND_DEPTH_M, Depth, GroundLayout, GroundReader};
 use wildeplanet_format::planet_ground::PlanetGround;
 
 const USAGE: &str = "block_sizes <planet.wp> [--first-band-depth-m <m>] [--sides <n,n,...>]";
@@ -24,10 +23,10 @@ const MS_PER_S: f64 = 1_000.0;
 /// How many milliseconds reading a block down to a depth takes, averaged over every block.
 fn read_ms_per_block(reader: &GroundReader<Vec<u8>>, depth: Depth) -> std::io::Result<f64> {
     let began = Instant::now();
-    for block in reader.layout().blocks() {
+    for block in reader.layout().blocks.block_ids() {
         reader.read_block(block, depth)?;
     }
-    Ok(MS_PER_S * began.elapsed().as_secs_f64() / reader.layout().block_count() as f64)
+    Ok(MS_PER_S * began.elapsed().as_secs_f64() / reader.layout().blocks.block_count() as f64)
 }
 
 fn main() -> std::io::Result<()> {
@@ -71,16 +70,15 @@ fn main() -> std::io::Result<()> {
 
     for side in sides {
         let layout = GroundLayout {
-            block_side: side,
             band_tops_m: vec![first_band_depth_m],
-            ..ground.layout().clone()
+            ..ground.layout().clone().with_block_side(side)
         };
         ground = ground.with_layout(layout)?;
         let mut file = Vec::new();
         ground.write(&mut file)?;
         let file_bytes = file.len();
         let reader = GroundReader::open(file)?;
-        let blocks = reader.layout().block_count();
+        let blocks = reader.layout().blocks.block_count();
         let [surface, first_band, last_band] = reader.piece_sizes()[..] else {
             unreachable!("two bands and a surface")
         };

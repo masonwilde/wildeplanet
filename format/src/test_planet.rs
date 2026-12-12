@@ -6,9 +6,10 @@ use std::io::{self, Write};
 
 use glam::DVec3;
 
+use crate::blocks::BlockId;
 use crate::columns::{ColumnState, RecordedTraits, Stratum, Traits};
 use crate::cube::{CubeGrid, Face};
-use crate::ground::{Block, BlockId, GroundLayout};
+use crate::ground::{Block, GroundLayout};
 use crate::material::{Event, Form, Material, Setting};
 use crate::noise;
 use crate::planet::{Header, PlanetWriter};
@@ -159,8 +160,11 @@ pub fn write(
     let (land_strata, seabed_strata) = (strata(false), strata(true));
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         let mut column = Vec::with_capacity(land_strata.len() + 1);
-        for (row, column_on_face) in layout.block_cells(id) {
-            let direction = layout.grid.sample_direction(id.face, row, column_on_face);
+        for (row, column_on_face) in layout.blocks.block_cells(id) {
+            let direction = layout
+                .blocks
+                .grid
+                .sample_direction(id.face, row, column_on_face);
             let solid_m = solid_elevation_m(direction, seed);
             column.clear();
             column.extend_from_slice(if is_under_sea(solid_m) {

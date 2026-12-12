@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use super::layout::SURFACE_PIECE;
 use super::write::PIECE_LENGTHS_BYTES;
 use super::*;
+use crate::blocks::{BlockId, DEFAULT_BLOCK_SIDE, MAX_BLOCK_SIDE, Tile};
 use crate::columns::tests::{basement, bent, folded_limestone, recorded_traits, sea, soil};
 use crate::columns::{ColumnState, NameTable, RecordedTraits, Stratum};
 use crate::cube::{CubeGrid, Face};
@@ -24,10 +25,7 @@ type Cell = (i16, ColumnState, Vec<Stratum>);
 
 /// A grid of eight cells a face side in blocks of four, its strata cut at 100 m.
 fn layout() -> GroundLayout {
-    GroundLayout {
-        block_side: BLOCK_SIDE,
-        ..GroundLayout::new(CubeGrid::new(CELLS_PER_SIDE), recorded_traits())
-    }
+    GroundLayout::new(CubeGrid::new(CELLS_PER_SIDE), recorded_traits()).with_block_side(BLOCK_SIDE)
 }
 
 fn sandstone(thickness_m: Option<f32>) -> Stratum {
@@ -47,7 +45,7 @@ fn sandstone_thickness_m(sample: usize) -> f32 {
 /// What a cell holds, unlike from cell to cell: a sea over some, soil over all, then
 /// sandstone, folded limestone and a basement.
 fn cell(layout: &GroundLayout, face: Face, row: u32, column: u32) -> Cell {
-    let sample = layout.grid.sample_index(face, row, column);
+    let sample = layout.blocks.grid.sample_index(face, row, column);
     let mut strata = vec![
         soil(),
         sandstone(Some(sandstone_thickness_m(sample))),
@@ -74,7 +72,7 @@ fn build_block(
     cell: impl Fn(&GroundLayout, Face, u32, u32) -> Cell,
 ) -> Block {
     let mut built = Block::new(layout);
-    for (row, column) in layout.block_cells(block) {
+    for (row, column) in layout.blocks.block_cells(block) {
         let (elevation_m, state, strata) = cell(layout, block.face, row, column);
         built.push(elevation_m, state, &strata).unwrap();
     }
@@ -89,7 +87,7 @@ fn write_ground(
     let mut ground = writer.begin_ground(layout.clone()).unwrap();
     ground
         .write_every_block(|id, block| {
-            for (row, column) in layout.block_cells(id) {
+            for (row, column) in layout.blocks.block_cells(id) {
                 let (elevation_m, state, strata) = cell(layout, id.face, row, column);
                 block.push(elevation_m, state, &strata)?;
             }
@@ -175,18 +173,18 @@ fn a_stratum_lies_whole_in_the_band_its_top_falls_in_and_water_does_not_count() 
     let layout = layout();
     let reader = GroundReader::open(write_ground(&layout, cell)).unwrap();
     let (mut limestone_in_first_band, mut limestone_under_it) = (0, 0);
-    for block in layout.blocks() {
+    for block in layout.blocks.block_ids() {
         let (first_band, deep) = (
             reader.read_band(block, 0).unwrap(),
             reader.read_band(block, 1).unwrap(),
         );
-        for (index, (row, column)) in layout.block_cells(block).enumerate() {
+        for (index, (row, column)) in layout.blocks.block_cells(block).enumerate() {
             let (_, state, strata) = cell(&layout, block.face, row, column);
             let water = usize::from(strata[0] == sea());
             // Soil's top is at the ground and sandstone's just under it, so both are in the
             // first band however thick the sandstone. Limestone's top is under both.
             let limestone_top_m = SOIL_THICKNESS_M
-                + sandstone_thickness_m(layout.grid.sample_index(block.face, row, column));
+                + sandstone_thickness_m(layout.blocks.grid.sample_index(block.face, row, column));
             let in_first_band = water
                 + if limestone_top_m < DEFAULT_FIRST_BAND_DEPTH_M {
                     3
@@ -289,7 +287,7 @@ fn what_lies_under_a_stratum_of_unknown_thickness_is_in_the_deepest_band_and_is_
         )
     }))
     .unwrap();
-    for block in layout.blocks() {
+    for block in layout.blocks.block_ids() {
         let bands: Vec<Band> = (0..layout.band_count())
             .map(|band| reader.read_band(block, band).unwrap())
             .collect();
@@ -495,7 +493,7 @@ fn a_request_inflates_only_the_pieces_its_depth_reaches() {
         row: 1,
         column: 1,
     };
-    let first_piece = layout.block_index(block).unwrap() * layout.pieces_per_block();
+    let first_piece = layout.blocks.block_index(block).unwrap() * layout.pieces_per_block();
     let bytes_of = |piece: usize| {
         let piece = reader.piece_locations[first_piece + piece];
         piece.offset..piece.offset + u64::from(piece.deflated_len)
@@ -536,7 +534,7 @@ fn a_band_with_nothing_in_it_or_under_it_takes_no_bytes_and_its_cells_say_nothin
         )
     };
     let reader = GroundReader::open(write_ground(&layout(), shallow)).unwrap();
-    for block in reader.layout().blocks() {
+    for block in reader.layout().blocks.block_ids() {
         assert!(reader.is_empty_from_band(block, 1).unwrap());
         assert!(!reader.is_empty_from_band(block, 0).unwrap());
         assert!(
@@ -613,12 +611,12 @@ fn many_threads_read_different_blocks_through_one_reader_that_reads_in_order() {
     ))))
     .unwrap();
     std::thread::scope(|scope| {
-        for block in layout.blocks() {
+        for block in layout.blocks.block_ids() {
             let (reader, layout) = (&reader, &layout);
             scope.spawn(move || {
                 let patch = reader.read_block(block, Depth::Full).unwrap();
                 let columns = patch.columns.as_ref().unwrap();
-                for (index, (row, column)) in layout.block_cells(block).enumerate() {
+                for (index, (row, column)) in layout.blocks.block_cells(block).enumerate() {
                     let (elevation_m, state, strata) = cell(layout, block.face, row, column);
                     assert_eq!(patch.surface.elevation_m[index], elevation_m);
                     assert_eq!(columns.column(index).state(), state);
@@ -632,26 +630,16 @@ fn many_threads_read_different_blocks_through_one_reader_that_reads_in_order() {
 #[test]
 fn a_layout_whose_blocks_do_not_cut_its_grid_or_whose_bands_do_not_deepen_is_refused() {
     let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
-    assert_refused(
-        writer
-            .begin_ground(GroundLayout {
-                block_side: 3,
-                ..layout()
-            })
-            .map(drop),
-    );
-    assert_refused(
-        writer
-            .begin_ground(GroundLayout {
-                block_side: 16,
-                ..layout()
-            })
-            .map(drop),
-    );
-    let wider_than_any_block = GroundLayout {
-        block_side: 2 * MAX_BLOCK_SIDE,
-        ..GroundLayout::new(CubeGrid::new(4 * MAX_BLOCK_SIDE), recorded_traits())
-    };
+    for block_side in [3, 16] {
+        assert_refused(
+            writer
+                .begin_ground(layout().with_block_side(block_side))
+                .map(drop),
+        );
+    }
+    let wider_than_any_block =
+        GroundLayout::new(CubeGrid::new(4 * MAX_BLOCK_SIDE), recorded_traits())
+            .with_block_side(2 * MAX_BLOCK_SIDE);
     assert_refused(writer.begin_ground(wider_than_any_block).map(drop));
     for band_tops_m in [
         vec![100.0, 50.0],
@@ -669,15 +657,21 @@ fn a_layout_whose_blocks_do_not_cut_its_grid_or_whose_bands_do_not_deepen_is_ref
         );
     }
     assert_eq!(
-        GroundLayout::new(CubeGrid::new(128), recorded_traits()).block_side,
+        GroundLayout::new(CubeGrid::new(128), recorded_traits())
+            .blocks
+            .block_side,
         DEFAULT_BLOCK_SIDE
     );
     assert_eq!(
-        GroundLayout::new(CubeGrid::new(24), recorded_traits()).block_side,
+        GroundLayout::new(CubeGrid::new(24), recorded_traits())
+            .blocks
+            .block_side,
         8
     );
     assert_eq!(
-        GroundLayout::new(CubeGrid::new(2), recorded_traits()).block_side,
+        GroundLayout::new(CubeGrid::new(2), recorded_traits())
+            .blocks
+            .block_side,
         2
     );
 }
@@ -697,14 +691,14 @@ fn a_ground_or_a_block_short_of_its_cells_or_given_too_many_is_refused() {
     let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
     assert_refused(writer.begin_ground(layout.clone()).unwrap().finish());
     assert_refused(Block::new(&layout).deflate());
-    let first = layout.blocks().next().unwrap();
+    let first = layout.blocks.block_ids().next().unwrap();
     let mut block = build_block(&layout, first, cell);
     assert_refused(block.push(0, ColumnState::default(), &[basement()]));
 
     let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
     let mut ground = writer.begin_ground(layout.clone()).unwrap();
     let deflated = block.deflate().unwrap();
-    for _ in 0..layout.block_count() {
+    for _ in 0..layout.blocks.block_count() {
         ground.write_block(&deflated).unwrap();
     }
     assert_refused(ground.write_block(&deflated));
@@ -716,12 +710,9 @@ fn a_ground_or_a_block_short_of_its_cells_or_given_too_many_is_refused() {
 #[test]
 fn a_block_gathered_for_another_layout_is_not_written() {
     let layout = layout();
-    let first = layout.blocks().next().unwrap();
+    let first = layout.blocks.block_ids().next().unwrap();
     let deflate_for = |other: &GroundLayout| build_block(other, first, cell).deflate().unwrap();
-    let smaller_blocks = GroundLayout {
-        block_side: BLOCK_SIDE / 2,
-        ..layout.clone()
-    };
+    let smaller_blocks = layout.clone().with_block_side(BLOCK_SIDE / 2);
     let mut materials = layout.names.materials().to_vec();
     materials.swap(0, 1);
     let renumbered = GroundLayout {
@@ -746,7 +737,7 @@ fn a_block_gathered_for_another_layout_is_not_written() {
     }));
     // The refusal wrote nothing: the ground still takes exactly the blocks it was short of.
     let deflated = deflate_for(&layout);
-    for _ in 1..layout.block_count() {
+    for _ in 1..layout.blocks.block_count() {
         ground.write_block(&deflated).unwrap();
     }
     ground.finish().unwrap();
@@ -759,7 +750,7 @@ fn the_sizes_of_the_pieces_are_those_the_file_holds() {
     let reader = GroundReader::open(file.clone()).unwrap();
     let sizes = reader.piece_sizes();
     assert_eq!(sizes.len(), 1 + layout.band_count());
-    let surface_bytes = (layout.grid.sample_count() * 2 * size_of::<u16>()) as u64;
+    let surface_bytes = (layout.blocks.grid.sample_count() * 2 * size_of::<u16>()) as u64;
     assert_eq!(sizes[SURFACE_PIECE].inflated_bytes, surface_bytes);
     let (_, section) = ground_section(&file);
     let deflated: u64 = sizes.iter().map(|sizes| sizes.deflated_bytes).sum();
@@ -782,7 +773,7 @@ fn water_deeper_than_the_surface_can_say_is_stored_as_the_most_it_can() {
     };
     let layout = layout();
     let reader = GroundReader::open(write_ground(&layout, abyss)).unwrap();
-    let block = layout.blocks().next().unwrap();
+    let block = layout.blocks.block_ids().next().unwrap();
     let surface = reader.read_surface(block).unwrap();
     assert!(
         surface
@@ -834,11 +825,11 @@ fn a_block_refuses_a_column_numbered_by_other_names_or_recording_other_traits() 
 #[test]
 fn a_cleared_block_gathers_another_block_the_same_as_a_new_one() {
     let layout = layout();
-    let mut blocks = layout.blocks();
+    let mut blocks = layout.blocks.block_ids();
     let (first, second) = (blocks.next().unwrap(), blocks.next().unwrap());
     let mut reused = build_block(&layout, first, cell);
     reused.clear();
-    for (row, column) in layout.block_cells(second) {
+    for (row, column) in layout.blocks.block_cells(second) {
         let (elevation_m, state, strata) = cell(&layout, second.face, row, column);
         reused.push(elevation_m, state, &strata).unwrap();
     }
@@ -896,7 +887,7 @@ fn a_ground_whose_pieces_are_not_those_its_layout_has_is_refused() {
     let first_band = PIECE_LENGTHS_BYTES;
 
     let reader = open(description.clone()).unwrap();
-    let first = layout.blocks().next().unwrap();
+    let first = layout.blocks.block_ids().next().unwrap();
     assert_eq!(
         reader
             .read_block(first, Depth::Full)
@@ -928,16 +919,14 @@ fn a_ground_whose_pieces_are_not_those_its_layout_has_is_refused() {
 #[test]
 fn a_layout_of_more_blocks_than_its_description_lists_is_refused_before_room_is_made_for_them() {
     let open = |layout: GroundLayout| GroundReader::open(file_of_ground(encoded(&layout), &[]));
-    let blocks_of_one_cell = |cells_per_side: u32| GroundLayout {
-        block_side: 1,
-        ..GroundLayout::new(CubeGrid::new(cells_per_side), recorded_traits())
+    let blocks_of_one_cell = |cells_per_side: u32| {
+        GroundLayout::new(CubeGrid::new(cells_per_side), recorded_traits()).with_block_side(1)
     };
     assert_refused(open(blocks_of_one_cell(1 << 20)));
     assert_refused(open(blocks_of_one_cell(1 << 31)));
-    assert_refused(open(GroundLayout {
-        block_side: 2 * MAX_BLOCK_SIDE,
-        ..blocks_of_one_cell(4 * MAX_BLOCK_SIDE)
-    }));
+    assert_refused(open(
+        blocks_of_one_cell(4 * MAX_BLOCK_SIDE).with_block_side(2 * MAX_BLOCK_SIDE),
+    ));
     let mut no_cells = encoded(&layout());
     no_cells[..size_of::<u32>()].fill(0);
     assert_refused(GroundReader::open(file_of_ground(no_cells, &[])));
@@ -949,7 +938,7 @@ fn pieces_that_do_not_fill_their_blocks_cells_are_refused() {
     assert_refused(Surface::decode(CELLS_PER_BLOCK, &[0; 63]));
     let reader = GroundReader::open(write_ground(&layout, cell)).unwrap();
     let band = reader
-        .read_band(layout.blocks().next().unwrap(), 0)
+        .read_band(layout.blocks.block_ids().next().unwrap(), 0)
         .unwrap();
     let mut bytes = Vec::new();
     band.encode(&mut bytes, true);

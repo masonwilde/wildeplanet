@@ -6,8 +6,9 @@ use std::sync::Arc;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 
-use super::layout::{BlockId, GroundLayout, SECTION_NAME, bottom_depth_m};
+use super::layout::{GroundLayout, SECTION_NAME, bottom_depth_m};
 use super::piece::{Band, Surface};
+use crate::blocks::BlockId;
 use crate::bytes::malformed;
 use crate::columns::{Column, ColumnState, Columns, Stratum};
 use crate::deflate::{map_in_parallel, thread_count};
@@ -92,7 +93,7 @@ impl Block {
     /// The block's pieces deflated, refusing a block short of its cells. This is most of the
     /// work of writing a block and needs nothing shared, so blocks are deflated on many threads.
     pub fn deflate(&self) -> io::Result<DeflatedBlock> {
-        if self.surface.elevation_m.len() != self.layout.cells_per_block() {
+        if self.surface.elevation_m.len() != self.layout.blocks.cells_per_block() {
             return Err(malformed("a block short of its cells"));
         }
         let mut bytes = Vec::new();
@@ -129,7 +130,7 @@ fn push_column(
     elevation_m: i16,
     column: Column<'_>,
 ) -> io::Result<()> {
-    if surface.elevation_m.len() == layout.cells_per_block() {
+    if surface.elevation_m.len() == layout.blocks.cells_per_block() {
         return Err(malformed("more cells than a block holds"));
     }
     let source = column.owner();
@@ -199,7 +200,8 @@ pub struct DeflatedBlock {
     pieces: Vec<DeflatedPiece>,
 }
 
-/// A planet's ground being written, block after block in [`GroundLayout::blocks`]'s order.
+/// A planet's ground being written, block after block in
+/// [`BlockLayout::block_ids`](crate::blocks::BlockLayout::block_ids)'s order.
 pub struct GroundWriter<'a, W: Write> {
     writer: &'a mut PlanetWriter<W>,
     layout: GroundLayout,
@@ -272,7 +274,7 @@ impl<W: Write> GroundWriter<'_, W> {
             ));
         }
         let layout = self.layout.clone();
-        let blocks: Vec<BlockId> = layout.blocks().collect();
+        let blocks: Vec<BlockId> = layout.blocks.block_ids().collect();
         let threads = thread_count();
         let deflate_block = |block: &mut Block, &id: &BlockId| {
             block.clear();

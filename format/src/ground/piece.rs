@@ -80,12 +80,12 @@ impl Band {
     /// A band whose every cell has no strata here and none deeper.
     pub(super) fn of_empty_columns(layout: &GroundLayout) -> Band {
         let mut band = Band::new(layout);
-        for _ in 0..layout.cells_per_block() {
+        for _ in 0..layout.blocks.cells_per_block() {
             band.columns
                 .end_column(ColumnState::default())
                 .expect("a column of no strata");
         }
-        band.has_deeper_strata = vec![false; layout.cells_per_block()];
+        band.has_deeper_strata = vec![false; layout.blocks.cells_per_block()];
         band
     }
 
@@ -124,7 +124,7 @@ impl Band {
         with_column_state: bool,
         bytes: &[u8],
     ) -> io::Result<Band> {
-        let cells = layout.cells_per_block();
+        let cells = layout.blocks.cells_per_block();
         let mut rest = ByteReader(bytes);
         let strata_counts = rest.bytes(cells)?;
         let bits = rest.bytes(cells.div_ceil(u8::BITS as usize))?;

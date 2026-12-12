@@ -78,8 +78,8 @@ fn main() -> std::io::Result<()> {
     let layout = ground.layout();
     println!(
         "  {} blocks of {} cells a side, bands from {:?} m",
-        layout.block_count(),
-        layout.block_side,
+        layout.blocks.block_count(),
+        layout.blocks.block_side,
         layout.band_tops_m
     );
     for (piece, sizes) in ground.piece_sizes().into_iter().enumerate() {

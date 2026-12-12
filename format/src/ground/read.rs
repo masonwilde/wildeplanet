@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use flate2::bufread::DeflateDecoder;
 
-use super::layout::{BlockId, GroundLayout, SECTION_NAME, SURFACE_PIECE, bottom_depth_m};
+use super::layout::{GroundLayout, SECTION_NAME, SURFACE_PIECE, bottom_depth_m};
 use super::piece::{Band, Surface};
 use super::write::PIECE_LENGTHS_BYTES;
+use crate::blocks::{BlockId, Tile};
 use crate::bytes::{ByteReader, malformed};
 use crate::columns::Columns;
 use crate::cube::Face;
@@ -33,16 +34,6 @@ pub(super) struct PieceLocation {
 pub struct PieceSizes {
     pub deflated_bytes: u64,
     pub inflated_bytes: u64,
-}
-
-/// A square of a face's cells, two to the power of its level a side: one cell at level nought,
-/// four at one, and so on up to the whole face. Its row and column count tiles of its own level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Tile {
-    pub face: Face,
-    pub level: u32,
-    pub row: u32,
-    pub column: u32,
 }
 
 /// How far down a tile is asked for.
@@ -103,7 +94,7 @@ impl<R: ReadAt> GroundReader<R> {
                 "the ground's pieces are not those its blocks have",
             ));
         }
-        let cells = layout.cells_per_block();
+        let cells = layout.blocks.cells_per_block();
         let mut offset = entry.offset();
         let mut piece_locations = Vec::with_capacity(layout.piece_count());
         for piece in 0..layout.piece_count() {
@@ -158,7 +149,7 @@ impl<R: ReadAt> GroundReader<R> {
     /// A block's surface.
     pub fn read_surface(&self, block: BlockId) -> io::Result<Surface> {
         let piece = self.piece_location(block, SURFACE_PIECE)?;
-        Surface::decode(self.layout.cells_per_block(), &self.inflate(piece)?)
+        Surface::decode(self.layout.blocks.cells_per_block(), &self.inflate(piece)?)
     }
 
     /// Whether a block has no strata in a band nor in any deeper, said without inflating
@@ -202,7 +193,7 @@ impl<R: ReadAt> GroundReader<R> {
         let columns = (!bands.is_empty())
             .then(|| self.join_bands(bands, down_to_m))
             .transpose()?;
-        let side = self.layout.block_side;
+        let side = self.layout.blocks.block_side;
         Ok(Patch {
             face: block.face,
             first_row: block.row * side,
@@ -222,47 +213,11 @@ impl<R: ReadAt> GroundReader<R> {
         depth: Depth,
         mut on_patch: impl FnMut(Patch) -> io::Result<()>,
     ) -> io::Result<()> {
-        let (rows, columns) = self.tile_cells(tile)?;
-        let side = self.layout.block_side;
-        let blocks_across = |cells: &Range<u32>| cells.start / side..=(cells.end - 1) / side;
-        for block_row in blocks_across(&rows) {
-            for block_column in blocks_across(&columns) {
-                let patch = self.read_block(
-                    BlockId {
-                        face: tile.face,
-                        row: block_row,
-                        column: block_column,
-                    },
-                    depth,
-                )?;
-                let clip_to_block = |cells: &Range<u32>, block_first: u32| {
-                    cells.start.max(block_first)..cells.end.min(block_first + side)
-                };
-                let (patch_rows, patch_columns) = (
-                    clip_to_block(&rows, patch.first_row),
-                    clip_to_block(&columns, patch.first_column),
-                );
-                on_patch(crop_patch(patch, patch_rows, patch_columns)?)?;
-            }
+        for part in self.layout.blocks.tile_parts(tile)? {
+            let patch = self.read_block(part.block, depth)?;
+            on_patch(crop_patch(patch, part.rows, part.columns)?)?;
         }
         Ok(())
-    }
-
-    /// The rows and the columns of its face a tile covers, refusing a tile off its face.
-    fn tile_cells(&self, tile: Tile) -> io::Result<(Range<u32>, Range<u32>)> {
-        let off_face = || io::Error::new(io::ErrorKind::InvalidInput, "a tile off its face");
-        let cells_per_side = u64::from(self.layout.grid.cells_per_side());
-        let side = 1u64
-            .checked_shl(tile.level)
-            .filter(|&side| side <= cells_per_side)
-            .ok_or_else(off_face)?;
-        let cells = |index: u32| {
-            let first = u64::from(index) * side;
-            (first + side <= cells_per_side)
-                .then(|| first as u32..(first + side) as u32)
-                .ok_or_else(off_face)
-        };
-        Ok((cells(tile.row)?, cells(tile.column)?))
     }
 
     fn band_location(&self, block: BlockId, band: usize) -> io::Result<PieceLocation> {
@@ -277,7 +232,7 @@ impl<R: ReadAt> GroundReader<R> {
 
     fn piece_location(&self, block: BlockId, piece: usize) -> io::Result<PieceLocation> {
         Ok(self.piece_locations
-            [self.layout.block_index(block)? * self.layout.pieces_per_block() + piece])
+            [self.layout.blocks.block_index(block)? * self.layout.pieces_per_block() + piece])
     }
 
     fn inflate(&self, piece: PieceLocation) -> io::Result<Vec<u8>> {
@@ -305,7 +260,7 @@ impl<R: ReadAt> GroundReader<R> {
         if down_to_m.is_none() && bands.len() == 1 {
             return Ok(bands.remove(0).columns);
         }
-        let cells = self.layout.cells_per_block();
+        let cells = self.layout.blocks.cells_per_block();
         let mut columns = Columns::new(Arc::clone(&self.layout.names), self.layout.recorded_traits);
         columns.reserve(
             cells,

@@ -17,10 +17,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use layout::{
-    BlockId, DEFAULT_BLOCK_SIDE, DEFAULT_FIRST_BAND_DEPTH_M, GroundLayout, MAX_BLOCK_SIDE,
-    SECTION_NAME,
-};
+pub use layout::{DEFAULT_FIRST_BAND_DEPTH_M, GroundLayout, SECTION_NAME};
 pub use piece::{Band, Surface};
-pub use read::{Depth, GroundReader, Patch, PieceSizes, Tile};
+pub use read::{Depth, GroundReader, Patch, PieceSizes};
 pub use write::{Block, DeflatedBlock, GroundWriter};

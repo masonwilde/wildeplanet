@@ -5,10 +5,11 @@
 use std::io::{self, Read, Seek, Write};
 use std::sync::Arc;
 
+use crate::blocks::BlockId;
 use crate::bytes::malformed;
 use crate::columns::{ColumnState, Columns, RecordedTraits, Stratum};
 use crate::cube::{CubeGrid, Face};
-use crate::ground::{Block, BlockId, Depth, GroundLayout, GroundReader};
+use crate::ground::{Block, Depth, GroundLayout, GroundReader};
 use crate::material::{Form, Material};
 use crate::planet::{Header, PlanetWriter};
 use crate::read_at::{LockedSeekReader, ReadAt};
@@ -58,7 +59,7 @@ impl PlanetGround {
         elevation_m: Vec<i16>,
         columns: Columns,
     ) -> io::Result<PlanetGround> {
-        let cells = layout.grid.sample_count();
+        let cells = layout.blocks.grid.sample_count();
         if elevation_m.len() != cells || columns.len() != cells {
             return Err(malformed(
                 "a planet's elevations and columns are not one a cell of its grid",
@@ -116,8 +117,8 @@ impl PlanetGround {
 
     /// Pushes the cells of one of the planet's blocks into a block of no cells.
     fn fill_block(&self, id: BlockId, block: &mut Block) -> io::Result<()> {
-        for (row, column) in self.layout.block_cells(id) {
-            let sample = self.layout.grid.sample_index(id.face, row, column);
+        for (row, column) in self.layout.blocks.block_cells(id) {
+            let sample = self.layout.blocks.grid.sample_index(id.face, row, column);
             block.push_column(self.elevation_m[sample], self.columns.column(sample))?;
         }
         Ok(())
@@ -133,14 +134,15 @@ impl PlanetGround {
         let reader = GroundReader::open(from)?;
         let layout = reader.layout().clone();
         let patches = layout
-            .blocks()
+            .blocks
+            .block_ids()
             .map(|block| reader.read_block(block, Depth::Full))
             .collect::<io::Result<Vec<_>>>()?;
-        let cells_per_side = layout.grid.cells_per_side();
-        let mut elevation_m = Vec::with_capacity(layout.grid.sample_count());
+        let cells_per_side = layout.blocks.grid.cells_per_side();
+        let mut elevation_m = Vec::with_capacity(layout.blocks.grid.sample_count());
         let mut columns = Columns::new(Arc::clone(&layout.names), layout.recorded_traits);
         columns.reserve(
-            layout.grid.sample_count(),
+            layout.blocks.grid.sample_count(),
             patches
                 .iter()
                 .filter_map(|patch| patch.columns.as_ref())
@@ -150,8 +152,8 @@ impl PlanetGround {
         for face in Face::ALL {
             for row in 0..cells_per_side {
                 for column in 0..cells_per_side {
-                    let (block, cell) = layout.block_and_cell_index(face, row, column);
-                    let patch = &patches[layout.block_index(block)?];
+                    let (block, cell) = layout.blocks.block_and_cell_index(face, row, column);
+                    let patch = &patches[layout.blocks.block_index(block)?];
                     let block_columns = patch
                         .columns
                         .as_ref()
@@ -166,7 +168,7 @@ impl PlanetGround {
     }
 
     pub fn grid(&self) -> CubeGrid {
-        self.layout.grid
+        self.layout.blocks.grid
     }
 
     pub fn layout(&self) -> &GroundLayout {
@@ -289,9 +291,8 @@ mod tests {
     fn a_planet_cut_into_other_blocks_and_bands_holds_the_same_ground() {
         let ground = ground();
         let other = GroundLayout {
-            block_side: 1,
             band_tops_m: vec![10.0, 200.0],
-            ..ground.layout().clone()
+            ..ground.layout().clone().with_block_side(1)
         };
         let recut = ground.clone().with_layout(other.clone()).unwrap();
         let mut bytes = Vec::new();
@@ -341,7 +342,7 @@ mod tests {
         assert!(
             PlanetGround::from_solid_elevations(
                 header(),
-                layout.grid,
+                layout.blocks.grid,
                 RecordedTraits::default(),
                 &[0; 5],
                 |_| (ColumnState::default(), Vec::new())

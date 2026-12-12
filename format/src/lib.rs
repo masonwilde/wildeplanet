@@ -3,6 +3,7 @@
 //!
 //! Every item is reached through its module and none is re-exported here.
 
+pub mod blocks;
 mod bytes;
 pub mod columns;
 pub mod cube;

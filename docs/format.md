@@ -75,10 +75,10 @@ into blocks a reader inflates one at a time.
 **Blocks.** A block is a square of `block_side` × `block_side` cells on one face.
 
 - `block_side` is a power of two that divides `cells_per_side`, at most `MAX_BLOCK_SIDE` (1,024).
-- `GroundLayout::new` gives the largest power of two up to `DEFAULT_BLOCK_SIDE` (64) that divides
+- `BlockLayout::new` gives the largest power of two up to `DEFAULT_BLOCK_SIDE` (64) that divides
   `cells_per_side`.
-- Block order: face by face, row by row, along a row (`GroundLayout::blocks`).
-- Cell order within a block: row by row, along a row (`GroundLayout::block_cells`).
+- Block order: face by face, row by row, along a row (`BlockLayout::block_ids`).
+- Cell order within a block: row by row, along a row (`BlockLayout::block_cells`).
 
 **Pieces.** A block is stored as pieces, each its own deflate stream, in this order:
 
@@ -309,6 +309,7 @@ re-exported at the crate root.
 | Module | Holds |
 |---|---|
 | `cube` | `Face`, `CubeGrid` |
+| `blocks` | how a grid is cut into blocks: `BlockLayout`, `BlockId`, `Tile` |
 | `planet` | the container: `PlanetWriter`, `PlanetReader` |
 | `ground` | the ground section: layout, reading, writing |
 | `columns` | strata and columns in memory |
@@ -332,6 +333,20 @@ re-exported at the crate root.
 | `.sample_containing(dir)` | the `(face, row, column)` of the cell a direction falls in |
 | `.cell_solid_angle(row, column)`, `.coordinate_angle_rad(coordinate)` | a cell's solid angle; a coordinate's angle from the face's middle |
 | `.wrapped_sample(face, row: i64, column: i64)` | the stored `(face, row, column)` at a place that may run off the face |
+
+### `blocks`
+
+| Item | Gives |
+|---|---|
+| `DEFAULT_BLOCK_SIDE`, `MAX_BLOCK_SIDE` | 64, 1,024 |
+| `BlockLayout { grid, block_side }`, `BlockLayout::new(grid)` | a grid and its blocks; the default blocks |
+| `.blocks_per_side()`, `.block_count()`, `.cells_per_block()` | counts |
+| `.block_ids()`, `.block_cells(BlockId)` | blocks in file order; a block's cells' `(row, column)` on its face |
+| `.block_and_cell_index(face, row, column)` | a cell's block and its place in the block |
+| `.block_index(BlockId)` | a block's place in file order |
+| `.tile_parts(Tile)` | the blocks a tile reaches, each a `TilePart { block, rows, columns }` of the tile's cells in it |
+| `BlockId { face, row, column }` | a block, by row and column among its face's blocks |
+| `Tile { face, level, row, column }` | 2^`level` cells a side, its row and column counting tiles of its own level. Level 0 is one cell |
 
 ### `planet`
 
@@ -360,16 +375,11 @@ refuses every later call: `a planet whose writing failed`.
 
 | Item | Gives |
 |---|---|
-| `SECTION_NAME`, `DEFAULT_BLOCK_SIDE`, `MAX_BLOCK_SIDE`, `DEFAULT_FIRST_BAND_DEPTH_M` | `"ground"`, 64, 1,024, 100.0 |
-| `GroundLayout { grid, block_side, band_tops_m, recorded_traits, names }` | how a ground is cut |
-| `GroundLayout::new(grid, recorded_traits)` | the default layout |
+| `SECTION_NAME`, `DEFAULT_FIRST_BAND_DEPTH_M` | `"ground"`, 100.0 |
+| `GroundLayout { blocks, band_tops_m, recorded_traits, names }` | how a ground is cut, `blocks` a `BlockLayout` |
+| `GroundLayout::new(grid, recorded_traits)`, `.with_block_side(block_side)` | the default layout; the same with other blocks |
 | `.accepts(&Columns)` | whether columns number by its names and record its traits |
 | `.band_count()`, `.band_of(top_depth_m)`, `.band_count_above(depth_m)` | bands; the band a top falls in; the bands a depth reaches |
-| `.blocks_per_side()`, `.block_count()`, `.cells_per_block()` | counts |
-| `.blocks()`, `.block_cells(BlockId)` | blocks in file order; a block's cells' `(row, column)` on its face |
-| `.block_and_cell_index(face, row, column)` | a cell's block and its place in the block |
-| `.block_index(BlockId)` | a block's place in file order |
-| `BlockId { face, row, column }` | a block, by row and column among its face's blocks |
 
 **Reading.** `GroundReader` opens from any `ReadAt`, reads the description once and holds only
 where each piece lies. Every read is through `&self`, so threads read different blocks at once. It
@@ -386,8 +396,6 @@ keeps no blocks.
 | `.read_block(BlockId, Depth)` | a `Patch` of the whole block | the surface and the bands the depth reaches, skipping empty ones |
 | `.read_tile(Tile, Depth, on_patch)` | the tile's cells as one `Patch` a block, in block order, to `on_patch` | the same, for each block |
 
-- `Tile { face, level, row, column }`: 2^`level` cells a side, its row and column counting tiles
-  of its own level. Level 0 is one cell.
 - `Depth::Surface`: no strata. `Depth::DownToM(m)`: the water and ice, and each stratum whose top
   lies less than `m` under the solid ground; at 0 or less, the water and ice alone.
   `Depth::Full`: every stratum.
@@ -404,7 +412,7 @@ keeps no blocks.
 | `Block::push(elevation_m: i16, ColumnState, &[Stratum])` | adds the next cell |
 | `Block::push_column(elevation_m: i16, Column)` | adds the next cell from a column held already |
 | `Block::deflate()` | the block's pieces deflated, a `DeflatedBlock`; runs on any thread |
-| `GroundWriter::write_block(&DeflatedBlock)` | writes the next block in `GroundLayout::blocks` order |
+| `GroundWriter::write_block(&DeflatedBlock)` | writes the next block in `BlockLayout::block_ids` order |
 | `GroundWriter::write_every_block(fill_block)` | calls `fill_block(BlockId, &mut Block)` for every block, filling and deflating across threads a batch at a time, and writes them in order |
 | `GroundWriter::layout()`, `GroundWriter::finish()` | the layout; closes the ground |
 
