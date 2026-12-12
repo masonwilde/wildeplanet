@@ -5,3 +5,9 @@ edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-only"
 description = "The .wp planet file, its readers and writers, and the cube grid it is laid on."
+
+[dependencies]
+glam = "=0.32.1"
+# The cube map's trigonometry in Rust rather than the platform's, so a place lands in the same cell on
+# every machine.
+libm = "0.2"
