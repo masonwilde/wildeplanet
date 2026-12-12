@@ -4,3 +4,4 @@
 //! Every item is reached through its module and none is re-exported here.
 
 pub mod cube;
+pub mod material;
