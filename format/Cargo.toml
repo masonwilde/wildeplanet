@@ -7,6 +7,7 @@ license = "AGPL-3.0-only"
 description = "The .wp planet file, its readers and writers, and the cube grid it is laid on."
 
 [dependencies]
+flate2 = "1.1"
 glam = "=0.32.1"
 # The cube map's trigonometry in Rust rather than the platform's, so a place lands in the same cell on
 # every machine.

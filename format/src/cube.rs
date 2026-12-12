@@ -13,8 +13,11 @@
 //! platform's, so every machine places a direction in the same cell.
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+use std::io;
 
 use glam::DVec3;
+
+use crate::bytes::{ByteReader, malformed};
 
 /// The narrowest spacing a grid is asked for, in metres, so a spacing of nought asks for no
 /// endless grid.
@@ -121,6 +124,14 @@ impl CubeGrid {
     pub fn new(cells_per_side: u32) -> Self {
         Self {
             cells_per_side: cells_per_side.max(1),
+        }
+    }
+
+    /// A grid stored as its cells a face side, refusing a grid of none.
+    pub(crate) fn decode(from: &mut ByteReader) -> io::Result<Self> {
+        match from.u32()? {
+            0 => Err(malformed("a grid of no cells")),
+            cells_per_side => Ok(Self::new(cells_per_side)),
         }
     }
 
