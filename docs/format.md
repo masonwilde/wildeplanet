@@ -278,6 +278,32 @@ A sample's value is stored × `scale` + `offset`, or no data where the stored nu
 hold whole`), and one whose pieces say they inflate to more than 1,032 times the section's bytes
 (`a field holds more than its bytes could inflate to`), before room is made for it.
 
+## The fields this crate names
+
+No field is required. Each of these has a module giving its name, its description on a grid and
+the stored number of a value.
+
+| Field | Module | Stored | Layers | Value | Not known |
+|---|---|---|---|---|---|
+| `temperature` | `climate::temperature` | `I16` | 12, `Year` | stored × 0.1 `°C`, mean air temperature of the part | −32,768 |
+| `rain` | `climate::rain` | `U16` | 12, `Year` | stored × 0.01 `mm/day`, mean rain of the part, snow as the water it melts to, a day being 86,400 s | 65,535 |
+
+**Climate** lies on a grid of its own, coarser than the ground's. The twelve layers are equal
+parts of the year, the first beginning `first_start_year_fraction` of a year after the northern
+winter solstice. Rain is a rate, so a reader multiplies by its own part's seconds.
+
+**The Köppen-Geiger class** is not stored. `climate::koppen` works it out of a year of
+temperature and rain by the criteria of Beck et al. 2018 (Scientific Data 5, 180214, table 2):
+
+- A part of the year stands for a month. Its rain is taken as the depth the rate lays down in a
+  twelfth of Earth's year, 365.25 / 12 days, so the thresholds are Earth's.
+- Summer is the warmer of the two half years centred on the solstices, by the place's own
+  temperatures. A part belongs to the half its middle falls in.
+- Arid is tested first, then tropical, then polar, then temperate against cold.
+- Thirty classes, `koppen::Class`, in Beck's order: `Af`, `Am`, `Aw`, `BWh`, `BWk`, `BSh`,
+  `BSk`, `Csa`, `Csb`, `Csc`, `Cwa`, `Cwb`, `Cwc`, `Cfa`, `Cfb`, `Cfc`, `Dsa`, `Dsb`, `Dsc`,
+  `Dsd`, `Dwa`, `Dwb`, `Dwc`, `Dwd`, `Dfa`, `Dfb`, `Dfc`, `Dfd`, `ET`, `EF`.
+
 ## The lists
 
 **Materials**, `material::Material`, the list in `format/src/material_list.rs`: 179. The rocks of
@@ -338,6 +364,7 @@ re-exported at the crate root.
 | `columns` | strata and columns in memory |
 | `material` | the lists |
 | `field` | the field section |
+| `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `planet_ground` | a whole planet's ground held at once |
 | `read_at` | `ReadAt`, what `GroundReader` reads from |
 | `test_planet` | the test planet |
@@ -540,6 +567,26 @@ where each block lies. Every read is through `&self`.
 | `write_every_block` after a block was written | `every block asked for of a field with blocks written` |
 | `finish` short of the blocks | `the field is short of its blocks` |
 | more blocks than the directory lists | `more blocks than a directory can list` |
+
+### `climate`
+
+| Item | Gives |
+|---|---|
+| `YEAR_PART_COUNT` | 12, the layers of a climate field |
+| `temperature::NAME`, `UNIT`, `CELSIUS_PER_STEP`, `NO_DATA` | `temperature`, `°C`, 0.1, `i16::MIN` |
+| `temperature::description(grid, first_start_year_fraction)` | the field's `FieldDescription` |
+| `temperature::stored(Option<f64>)` | the stored `i16` for degrees Celsius, `NO_DATA` for `None`, clamped to what the type holds |
+| `rain::NAME`, `UNIT`, `MM_PER_DAY_PER_STEP`, `NO_DATA`, `SECONDS_PER_DAY` | `rain`, `mm/day`, 0.01, `u16::MAX`, 86,400.0 |
+| `rain::description(grid, first_start_year_fraction)` | the field's `FieldDescription` |
+| `rain::stored(Option<f64>)` | the stored `u16` for millimetres a day, `NO_DATA` for `None`, clamped to 0 and what the type holds |
+| `koppen::Class`: `ALL`, `.name()`, `Class::from_name`, `.group()` | the thirty classes; `koppen::Group::{Tropical, Arid, Temperate, Cold, Polar}` |
+| `koppen::Year { celsius, rain_mm_per_day, first_start_year_fraction }`, `.class()` | a place's mean year and its class |
+| `koppen::classes(&Field, &Field)` | the class of every sample of a temperature and a rain field, in grid order, `None` where either is not known in any part |
+
+`koppen::classes` refuses a field that is not `temperature` or `rain` by name, unit, twelve
+layers and `Year` (`a field classed by is not the year of temperature or of rain`), and two not
+on one grid from one start of the year (`the temperature and the rain are not on one grid from
+one start of the year`).
 
 ### `planet_ground`
 

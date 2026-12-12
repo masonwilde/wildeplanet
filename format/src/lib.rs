@@ -5,6 +5,7 @@
 
 pub mod blocks;
 mod bytes;
+pub mod climate;
 pub mod columns;
 pub mod cube;
 mod deflate;

@@ -107,6 +107,8 @@ macro_rules! named_list {
     };
 }
 
+pub(crate) use named_list;
+
 /// The numbers of a list a file stores by number and not by name, so the list only ever grows
 /// at its end.
 macro_rules! stored_by_number {
