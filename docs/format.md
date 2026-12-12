@@ -288,6 +288,7 @@ the stored number of a value.
 | `temperature` | `climate::temperature` | `I16` | 12, `Year` | stored × 0.1 `°C`, mean air temperature of the part | −32,768 |
 | `rain` | `climate::rain` | `U16` | 12, `Year` | stored × 0.01 `mm/day`, mean rain of the part, snow as the water it melts to, a day being 86,400 s | 65,535 |
 | `biome` | `biome` | `U8` | 1 | a kind: the biome whose name the field's `category_names` give the stored number | 0 |
+| `root depth` | `root_depth` | `U16` | 1 | stored × 0.01 `m`, the depth under the solid ground above which 95 % of the roots lie | 65,535 |
 
 **Biome** lies on any grid, the ground's for a writer that knows it that finely. A reader
 matches a stored number by the name the file lists for it (`biome::biomes_by_number`) and never
@@ -379,6 +380,7 @@ re-exported at the crate root.
 | `field` | the field section |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
+| `root_depth` | the `root depth` field |
 | `planet_ground` | a whole planet's ground held at once |
 | `read_at` | `ReadAt`, what `GroundReader` reads from |
 | `test_planet` | the test planet |
@@ -611,6 +613,14 @@ one start of the year`).
 | `description(grid)` | the field's `FieldDescription`, its `category_names` the biomes' names in `Biome::ALL`'s order |
 | `stored(Option<Biome>)` | the stored `u8` in a field of `description`, `NOT_KNOWN` for `None` |
 | `biomes_by_number(&FieldDescription)` | a `Vec<Option<Biome>>` indexed by stored number, by the names the file lists: `None` at 0 and for a name not known |
+
+### `root_depth`
+
+| Item | Gives |
+|---|---|
+| `NAME`, `UNIT`, `METRES_PER_STEP`, `NOT_KNOWN` | `root depth`, `m`, 0.01, `u16::MAX` |
+| `description(grid)` | the field's `FieldDescription` |
+| `stored(Option<f64>)` | the stored `u16` for a depth in metres, `NOT_KNOWN` for `None`, clamped to 0 and 655.34 m |
 
 ### `planet_ground`
 
