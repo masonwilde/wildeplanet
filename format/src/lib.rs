@@ -4,6 +4,7 @@
 //! Every item is reached through its module and none is re-exported here.
 
 mod bytes;
+pub mod columns;
 pub mod cube;
 mod deflate;
 pub mod field;

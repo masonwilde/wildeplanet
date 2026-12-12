@@ -68,6 +68,11 @@ impl Material {
         self.info().family
     }
 
+    /// Where the material stands in [`Material::ALL`].
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.0)
+    }
+
     fn info(self) -> &'static MaterialInfo {
         &MATERIALS[usize::from(self.0)]
     }
