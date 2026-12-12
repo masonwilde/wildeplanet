@@ -78,18 +78,18 @@ fn main() -> std::io::Result<()> {
         ground.write(&mut file)?;
         let file_bytes = file.len();
         let reader = GroundReader::open(file)?;
-        let blocks = reader.layout().blocks.block_count();
+        let block_count = reader.layout().blocks.block_count();
         let [surface, first_band, last_band] = reader.piece_sizes()[..] else {
             unreachable!("two bands and a surface")
         };
         println!(
-            "{side:>4} {blocks:>7} | {:>11} {:>11} {:>11} {file_bytes:>11} | {:>6.3} | {:>9} {:>9} | {:>7.4} {:>7.4} {:>7.4}",
+            "{side:>4} {block_count:>7} | {:>11} {:>11} {:>11} {file_bytes:>11} | {:>6.3} | {:>9} {:>9} | {:>7.4} {:>7.4} {:>7.4}",
             surface.deflated_bytes,
             first_band.deflated_bytes,
             last_band.deflated_bytes,
             file_bytes as f64 / cells as f64,
-            first_band.inflated_bytes / blocks as u64,
-            last_band.inflated_bytes / blocks as u64,
+            first_band.inflated_bytes / block_count as u64,
+            last_band.inflated_bytes / block_count as u64,
             read_ms_per_block(&reader, Depth::Surface)?,
             read_ms_per_block(&reader, Depth::DownToM(first_band_depth_m))?,
             read_ms_per_block(&reader, Depth::Full)?,

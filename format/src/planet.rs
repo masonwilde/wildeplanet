@@ -32,6 +32,11 @@ pub(crate) const MAX_DIRECTORY_BYTES: u64 = 1 << 26;
 
 const WRITING_FAILED: &str = "a planet whose writing failed";
 
+pub(crate) const TOO_MANY_PIECES: &str = "more pieces than a directory can list";
+
+/// The bytes the directory opens with: how many sections it lists, a `u32`.
+const SECTION_COUNT_BYTES: usize = size_of::<u32>();
+
 /// The version a `.wp` file says it is, read from its first bytes.
 pub fn read_version(mut from: impl Read) -> io::Result<u32> {
     let mut magic = [0; MAGIC.len()];
@@ -125,6 +130,18 @@ impl DirectoryEntry {
     pub(crate) fn description(&self) -> &[u8] {
         &self.description
     }
+
+    /// How many bytes the directory takes for a section of this name and a description this
+    /// long: the name as text, the kind, where it lies and its two lengths, then the
+    /// description behind its own length.
+    fn encoded_len(name: &str, description_len: usize) -> usize {
+        size_of::<u16>()
+            + name.len()
+            + size_of::<u8>()
+            + 3 * size_of::<u64>()
+            + size_of::<u32>()
+            + description_len
+    }
 }
 
 /// A writer that counts what passes through it.
@@ -150,6 +167,8 @@ enum WriterState<W: Write> {
     InSection {
         to: CountingWriter<W>,
         entry: DirectoryEntry,
+        /// How long the description the section was opened for is.
+        description_len: usize,
     },
     /// A write failed partway, and the file is not to be trusted.
     Failed,
@@ -160,6 +179,8 @@ enum WriterState<W: Write> {
 pub struct PlanetWriter<W: Write> {
     state: WriterState<W>,
     entries: Vec<DirectoryEntry>,
+    /// How many bytes the directory will take for every section begun so far.
+    directory_len: usize,
 }
 
 impl<W: Write> PlanetWriter<W> {
@@ -177,17 +198,33 @@ impl<W: Write> PlanetWriter<W> {
         Ok(Self {
             state: WriterState::BetweenSections(to),
             entries: Vec::new(),
+            directory_len: SECTION_COUNT_BYTES,
         })
     }
 
-    /// Opens a section, to be written as pieces each deflated on its own, refusing a name
-    /// already written.
-    pub(crate) fn begin_section(&mut self, name: &str, kind: SectionKind) -> io::Result<()> {
+    /// Opens a section, to be written as pieces each deflated on its own and closed with a
+    /// description this long, refusing a name already written and a section whose description
+    /// would make the directory, with every section before it, longer than a reader will read.
+    pub(crate) fn begin_section(
+        &mut self,
+        name: &str,
+        kind: SectionKind,
+        description_len: usize,
+    ) -> io::Result<()> {
+        if matches!(self.state, WriterState::Failed) {
+            return Err(malformed(WRITING_FAILED));
+        }
         if self.entries.iter().any(|entry| entry.name == name) {
             return Err(malformed("a second section of one name"));
         }
+        let directory_len = self
+            .directory_len
+            .checked_add(DirectoryEntry::encoded_len(name, description_len))
+            .filter(|&len| len as u64 <= MAX_DIRECTORY_BYTES)
+            .ok_or_else(|| malformed(TOO_MANY_PIECES))?;
         match std::mem::replace(&mut self.state, WriterState::Failed) {
             WriterState::BetweenSections(to) => {
+                self.directory_len = directory_len;
                 let entry = DirectoryEntry {
                     name: name.to_owned(),
                     kind,
@@ -196,7 +233,11 @@ impl<W: Write> PlanetWriter<W> {
                     offset: to.written,
                     description: Vec::new(),
                 };
-                self.state = WriterState::InSection { to, entry };
+                self.state = WriterState::InSection {
+                    to,
+                    entry,
+                    description_len,
+                };
                 Ok(())
             }
             state @ WriterState::InSection { .. } => {
@@ -211,7 +252,7 @@ impl<W: Write> PlanetWriter<W> {
     /// inflates to.
     pub(crate) fn write_piece(&mut self, deflated: &[u8], inflated_len: u64) -> io::Result<()> {
         let (to, entry) = match &mut self.state {
-            WriterState::InSection { to, entry } => (to, entry),
+            WriterState::InSection { to, entry, .. } => (to, entry),
             WriterState::Failed => return Err(malformed(WRITING_FAILED)),
             _ => return Err(malformed("no section is under way")),
         };
@@ -223,10 +264,17 @@ impl<W: Write> PlanetWriter<W> {
         written
     }
 
-    /// Closes the section under way with what a reader needs to find and read its pieces.
+    /// Closes the section under way with what a reader needs to find and read its pieces,
+    /// refusing a description of another length than the section was opened for, which leaves
+    /// the writer failed.
     pub(crate) fn end_section(&mut self, description: Vec<u8>) -> io::Result<()> {
         match std::mem::replace(&mut self.state, WriterState::Failed) {
-            WriterState::InSection { to, mut entry } => {
+            WriterState::InSection {
+                description_len, ..
+            } if description_len != description.len() => Err(malformed(
+                "a section's description is not as long as it was opened for",
+            )),
+            WriterState::InSection { to, mut entry, .. } => {
                 entry.deflated_len = to.written - entry.offset;
                 entry.description = description;
                 self.entries.push(entry);
@@ -418,7 +466,7 @@ pub(crate) mod tests {
         );
     }
 
-    const WINDS_KIND: SectionKind = SectionKind::Other(200);
+    const UNKNOWN_KIND: SectionKind = SectionKind::Other(200);
 
     /// Writes a section of one piece, these bytes as they are, described by these bytes.
     fn write_section(
@@ -427,12 +475,12 @@ pub(crate) mod tests {
         piece: &[u8],
         description: &[u8],
     ) -> io::Result<()> {
-        writer.begin_section(name, WINDS_KIND)?;
+        writer.begin_section(name, UNKNOWN_KIND, description.len())?;
         writer.write_piece(piece, piece.len() as u64)?;
         writer.end_section(description.to_vec())
     }
 
-    fn written(sections: &[&str]) -> Vec<u8> {
+    fn file_of_sections(sections: &[&str]) -> Vec<u8> {
         let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
         for name in sections {
             write_section(&mut writer, name, name.as_bytes(), &[1, 2, 3]).unwrap();
@@ -462,7 +510,7 @@ pub(crate) mod tests {
     #[test]
     fn a_planet_of_several_sections_lists_them_as_written_and_hands_each_its_bytes() {
         let names = ["elevation", "temperature", "biome"];
-        let mut planet = PlanetReader::open(Cursor::new(written(&names))).unwrap();
+        let mut planet = PlanetReader::open(Cursor::new(file_of_sections(&names))).unwrap();
         assert_eq!(planet.header, header());
         assert_eq!(
             planet
@@ -474,7 +522,7 @@ pub(crate) mod tests {
         );
         for name in names {
             let entry = planet.entry(name).unwrap().clone();
-            assert_eq!(entry.kind, WINDS_KIND);
+            assert_eq!(entry.kind, UNKNOWN_KIND);
             assert_eq!(entry.description(), [1, 2, 3]);
             assert_eq!(entry.inflated_len, name.len() as u64);
             let bytes = planet
@@ -487,7 +535,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_cut_short_anywhere_is_refused() {
-        let bytes = written(&["elevation", "biome"]);
+        let bytes = file_of_sections(&["elevation", "biome"]);
         for len in 0..bytes.len() {
             assert!(
                 PlanetReader::open(Cursor::new(&bytes[..len])).is_err(),
@@ -506,12 +554,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_section_of_a_kind_the_reader_does_not_know_is_listed_by_its_number() {
-        let planet = PlanetReader::open(Cursor::new(written(&["winds"]))).unwrap();
+        let planet = PlanetReader::open(Cursor::new(file_of_sections(&["winds"]))).unwrap();
         assert_eq!(
             planet.entry("winds").map(|entry| entry.kind),
-            Some(WINDS_KIND)
+            Some(UNKNOWN_KIND)
         );
-        for kind in [SectionKind::Field, SectionKind::Ground, WINDS_KIND] {
+        for kind in [SectionKind::Field, SectionKind::Ground, UNKNOWN_KIND] {
             assert_eq!(SectionKind::from_code(kind.code()), kind);
         }
     }
@@ -521,8 +569,8 @@ pub(crate) mod tests {
         let begin = || PlanetWriter::begin(Vec::new(), &header()).unwrap();
 
         let mut inside = begin();
-        inside.begin_section("elevation", WINDS_KIND).unwrap();
-        assert_refused(inside.begin_section("biome", WINDS_KIND));
+        inside.begin_section("elevation", UNKNOWN_KIND, 0).unwrap();
+        assert_refused(inside.begin_section("biome", UNKNOWN_KIND, 0));
         assert_refused(inside.finish());
 
         assert_refused(begin().write_piece(&[0], 1));
@@ -536,9 +584,19 @@ pub(crate) mod tests {
             .finish()
             .unwrap()
             .len();
-        let mut writer =
-            PlanetWriter::begin(FailingWriter { room: opening_len }, &header()).unwrap();
-        writer.begin_section("ground", SectionKind::Ground).unwrap();
+        let mut writer = PlanetWriter::begin(
+            FailingWriter {
+                room: opening_len + 1,
+            },
+            &header(),
+        )
+        .unwrap();
+        writer.begin_section("elevation", UNKNOWN_KIND, 0).unwrap();
+        writer.write_piece(&[0], 1).unwrap();
+        writer.end_section(Vec::new()).unwrap();
+        writer
+            .begin_section("ground", SectionKind::Ground, 0)
+            .unwrap();
         assert_eq!(
             writer
                 .write_piece(&[0; 4096], 0)
@@ -549,20 +607,55 @@ pub(crate) mod tests {
         let failed = |result: io::Result<()>| result.unwrap_err().to_string();
         assert_eq!(failed(writer.write_piece(&[0], 0)), WRITING_FAILED);
         assert_eq!(failed(writer.end_section(Vec::new())), WRITING_FAILED);
-        assert_eq!(
-            failed(writer.begin_section("biome", WINDS_KIND)),
-            WRITING_FAILED
-        );
+        for name in ["biome", "elevation"] {
+            assert_eq!(
+                failed(writer.begin_section(name, UNKNOWN_KIND, 0)),
+                WRITING_FAILED,
+                "{name}"
+            );
+        }
         assert_eq!(failed(writer.finish().map(|_| ())), WRITING_FAILED);
     }
 
     #[test]
+    fn a_section_that_would_overfill_the_directory_with_those_before_it_is_refused_when_begun() {
+        let description_len = MAX_DIRECTORY_BYTES as usize / 2 + 1;
+        let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
+        write_section(&mut writer, "ground", &[0], &vec![0; description_len]).unwrap();
+        let refused = writer.begin_section("biome", UNKNOWN_KIND, description_len);
+        assert_eq!(refused.unwrap_err().to_string(), TOO_MANY_PIECES);
+        write_section(&mut writer, "biome", &[0], &[]).unwrap();
+        let file = writer.finish().unwrap();
+        assert!(PlanetReader::open(Cursor::new(file)).is_ok());
+    }
+
+    #[test]
+    fn the_directory_is_as_long_as_the_writer_counted_it() {
+        let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
+        for (name, description) in [("elevation", vec![]), ("temperature", vec![7; 300])] {
+            write_section(&mut writer, name, &[0], &description).unwrap();
+        }
+        assert_eq!(
+            encode_directory(&writer.entries).unwrap().len(),
+            writer.directory_len
+        );
+    }
+
+    #[test]
+    fn a_section_closed_with_a_description_of_another_length_fails_the_writer() {
+        let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
+        writer.begin_section("elevation", UNKNOWN_KIND, 2).unwrap();
+        assert_refused(writer.end_section(vec![0; 3]));
+        assert_eq!(writer.finish().unwrap_err().to_string(), WRITING_FAILED);
+    }
+
+    #[test]
     fn a_file_that_is_not_a_planet_or_is_of_another_version_is_refused() {
-        let mut other = written(&["biome"]);
+        let mut other = file_of_sections(&["biome"]);
         other[0] = b'x';
         assert_refused(PlanetReader::open(Cursor::new(other)));
         for version in [VERSION - 1, VERSION + 1] {
-            let mut bytes = written(&["biome"]);
+            let mut bytes = file_of_sections(&["biome"]);
             bytes[MAGIC.len()..MAGIC.len() + size_of::<u32>()]
                 .copy_from_slice(&u32::to_le_bytes(version));
             assert_refused(PlanetReader::open(Cursor::new(bytes)));

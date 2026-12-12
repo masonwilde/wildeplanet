@@ -5,7 +5,9 @@ use std::io::{self, Write};
 use super::{Field, FieldDescription, Values};
 use crate::blocks::BlockId;
 use crate::bytes::malformed;
-use crate::pieces::{DeflatedPiece, check_directory_lists, map_blocks_in_batches};
+use crate::pieces::{
+    DeflatedPiece, check_no_block_written, description_len_with_pieces, map_blocks_in_batches,
+};
 use crate::planet::{PlanetWriter, SectionKind};
 
 /// A field being written, block after block in
@@ -31,8 +33,11 @@ impl<W: Write> PlanetWriter<W> {
     pub fn begin_field(&mut self, description: FieldDescription) -> io::Result<FieldWriter<'_, W>> {
         let description = description.validate()?;
         let encoded_description = description.encode()?;
-        check_directory_lists(description.blocks.block_count(), encoded_description.len())?;
-        self.begin_section(&description.name, SectionKind::Field)?;
+        let description_len = description_len_with_pieces(
+            description.blocks.block_count(),
+            encoded_description.len(),
+        )?;
+        self.begin_section(&description.name, SectionKind::Field, description_len)?;
         Ok(FieldWriter {
             writer: self,
             description,
@@ -74,11 +79,7 @@ impl<W: Write> FieldWriter<'_, W> {
         &mut self,
         block_values: impl Fn(BlockId) -> io::Result<Values> + Sync,
     ) -> io::Result<()> {
-        if self.blocks_written != 0 {
-            return Err(malformed(
-                "every block asked for of a field with blocks written",
-            ));
-        }
+        check_no_block_written(self.blocks_written)?;
         let description = self.description.clone();
         map_blocks_in_batches(
             &description.blocks,

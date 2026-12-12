@@ -77,8 +77,12 @@ impl GroundLayout {
 
     /// The same layout with blocks of another side.
     pub fn with_block_side(mut self, block_side: u32) -> GroundLayout {
-        self.blocks.block_side = block_side;
+        self.blocks = self.blocks.with_block_side(block_side);
         self
+    }
+
+    pub fn grid(&self) -> CubeGrid {
+        self.blocks.grid
     }
 
     /// Refuses a layout whose blocks do not cut its grid, whose bands do not deepen from the

@@ -152,15 +152,17 @@ impl BlockLayout {
     /// The blocks a tile reaches, in the blocks' order, each with the tile's cells in it,
     /// refusing a tile off its face.
     pub fn tile_parts(&self, tile: Tile) -> io::Result<Vec<TilePart>> {
-        let (rows, columns) = self.tile_cells(tile)?;
-        let side = self.block_side;
-        let blocks_across = |cells: &Range<u32>| cells.start / side..=(cells.end - 1) / side;
-        let clip_to_block = |cells: &Range<u32>, block: u32| {
-            cells.start.max(block * side)..cells.end.min((block + 1) * side)
+        let (rows, columns) = self.tile_rows_and_columns(tile)?;
+        let block_side = self.block_side;
+        let block_range =
+            |cells: &Range<u32>| cells.start / block_side..=(cells.end - 1) / block_side;
+        let clip_to_block = |cells: &Range<u32>, block_coordinate: u32| {
+            cells.start.max(block_coordinate * block_side)
+                ..cells.end.min((block_coordinate + 1) * block_side)
         };
         let mut parts = Vec::new();
-        for row in blocks_across(&rows) {
-            for column in blocks_across(&columns) {
+        for row in block_range(&rows) {
+            for column in block_range(&columns) {
                 parts.push(TilePart {
                     block: BlockId {
                         face: tile.face,
@@ -176,23 +178,28 @@ impl BlockLayout {
     }
 
     /// The rows and the columns of its face a tile covers, refusing a tile off its face.
-    fn tile_cells(&self, tile: Tile) -> io::Result<(Range<u32>, Range<u32>)> {
+    fn tile_rows_and_columns(&self, tile: Tile) -> io::Result<(Range<u32>, Range<u32>)> {
         let off_face = || io::Error::new(io::ErrorKind::InvalidInput, "a tile off its face");
         let cells_per_side = u64::from(self.grid.cells_per_side());
-        let side = 1u64
+        let tile_side = 1u64
             .checked_shl(tile.level)
-            .filter(|&side| side <= cells_per_side)
+            .filter(|&tile_side| tile_side <= cells_per_side)
             .ok_or_else(off_face)?;
-        let cells = |index: u32| {
-            let first = u64::from(index) * side;
-            (first + side <= cells_per_side)
-                .then(|| first as u32..(first + side) as u32)
+        let tile_range = |tile_coordinate: u32| {
+            let first = u64::from(tile_coordinate) * tile_side;
+            (first + tile_side <= cells_per_side)
+                .then(|| first as u32..(first + tile_side) as u32)
                 .ok_or_else(off_face)
         };
-        Ok((cells(tile.row)?, cells(tile.column)?))
+        Ok((tile_range(tile.row)?, tile_range(tile.column)?))
     }
 
-    /// Appends the grid's cells a side and the block's, a `u32` each.
+    /// The same grid cut into blocks of another side.
+    pub fn with_block_side(self, block_side: u32) -> BlockLayout {
+        BlockLayout { block_side, ..self }
+    }
+
+    /// Appends the grid's cells a side and the block side, a `u32` each.
     pub(crate) fn encode(&self, into: &mut Vec<u8>) {
         into.extend_from_slice(&self.grid.cells_per_side().to_le_bytes());
         into.extend_from_slice(&self.block_side.to_le_bytes());
@@ -236,19 +243,19 @@ mod tests {
 
     #[test]
     fn every_cell_is_in_one_block_at_the_place_its_block_lists_it() {
-        let blocks = BlockLayout {
+        let block_layout = BlockLayout {
             grid: CubeGrid::new(8),
             block_side: 4,
         };
-        let mut seen = vec![false; blocks.grid.sample_count()];
-        for (index, block) in blocks.block_ids().enumerate() {
-            assert_eq!(blocks.block_index(block).unwrap(), index);
-            for (cell, (row, column)) in blocks.block_cells(block).enumerate() {
+        let mut seen = vec![false; block_layout.grid.sample_count()];
+        for (index, block) in block_layout.block_ids().enumerate() {
+            assert_eq!(block_layout.block_index(block).unwrap(), index);
+            for (cell, (row, column)) in block_layout.block_cells(block).enumerate() {
                 assert_eq!(
-                    blocks.block_and_cell_index(block.face, row, column),
+                    block_layout.block_and_cell_index(block.face, row, column),
                     (block, cell)
                 );
-                let sample = blocks.grid.sample_index(block.face, row, column);
+                let sample = block_layout.grid.sample_index(block.face, row, column);
                 assert!(!std::mem::replace(&mut seen[sample], true));
             }
         }
@@ -257,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_tiles_parts_are_its_cells_block_by_block() {
-        let blocks = BlockLayout {
+        let block_layout = BlockLayout {
             grid: CubeGrid::new(16),
             block_side: 4,
         };
@@ -267,7 +274,7 @@ mod tests {
             row,
             column,
         };
-        let within_a_block = blocks.tile_parts(tile(1, 3, 6)).unwrap();
+        let within_a_block = block_layout.tile_parts(tile(1, 3, 6)).unwrap();
         assert_eq!(
             within_a_block,
             [TilePart {
@@ -280,18 +287,28 @@ mod tests {
                 columns: 12..14,
             }]
         );
-        let across_blocks = blocks.tile_parts(tile(3, 1, 0)).unwrap();
-        assert_eq!(across_blocks.len(), 4);
-        assert!(
-            across_blocks
-                .iter()
-                .all(|part| part.rows.len() == 4 && part.columns.len() == 4)
+        let part = |row: u32, column: u32, rows, columns| TilePart {
+            block: BlockId {
+                face: Face::PlusY,
+                row,
+                column,
+            },
+            rows,
+            columns,
+        };
+        assert_eq!(
+            block_layout.tile_parts(tile(3, 1, 0)).unwrap(),
+            [
+                part(2, 0, 8..12, 0..4),
+                part(2, 1, 8..12, 4..8),
+                part(3, 0, 12..16, 0..4),
+                part(3, 1, 12..16, 4..8),
+            ]
         );
-        assert_eq!(across_blocks[0].rows, 8..12);
-        assert_eq!(blocks.tile_parts(tile(4, 0, 0)).unwrap().len(), 16);
+        assert_eq!(block_layout.tile_parts(tile(4, 0, 0)).unwrap().len(), 16);
         for off_face in [tile(5, 0, 0), tile(3, 2, 0), tile(0, 0, 16)] {
             assert_eq!(
-                blocks.tile_parts(off_face).unwrap_err().kind(),
+                block_layout.tile_parts(off_face).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
             );
         }

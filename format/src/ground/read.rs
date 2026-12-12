@@ -73,7 +73,7 @@ impl<R: ReadAt> GroundReader<R> {
         let mut description = ByteReader(entry.description());
         let layout = GroundLayout::decode(&mut description)?;
         let cells = layout.blocks.cells_per_block();
-        let fits_block = |piece: usize, inflated_len: u32| match piece % layout.pieces_per_block() {
+        let fits_piece = |piece: usize, inflated_len: u32| match piece % layout.pieces_per_block() {
             SURFACE_PIECE => inflated_len as usize == Surface::encoded_len(cells),
             _ => u64::from(inflated_len) <= Band::max_encoded_len(cells),
         };
@@ -82,7 +82,7 @@ impl<R: ReadAt> GroundReader<R> {
             layout.piece_count(),
             entry.offset(),
             entry.deflated_len,
-            fits_block,
+            fits_piece,
         )?;
         let header = planet.header.clone();
         Ok(GroundReader {

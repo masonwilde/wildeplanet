@@ -45,7 +45,7 @@ fn sandstone_thickness_m(sample: usize) -> f32 {
 /// What a cell holds, unlike from cell to cell: a sea over some, soil over all, then
 /// sandstone, folded limestone and a basement.
 fn cell(layout: &GroundLayout, face: Face, row: u32, column: u32) -> Cell {
-    let sample = layout.blocks.grid.sample_index(face, row, column);
+    let sample = layout.grid().sample_index(face, row, column);
     let mut strata = vec![
         soil(),
         sandstone(Some(sandstone_thickness_m(sample))),
@@ -184,7 +184,7 @@ fn a_stratum_lies_whole_in_the_band_its_top_falls_in_and_water_does_not_count() 
             // Soil's top is at the ground and sandstone's just under it, so both are in the
             // first band however thick the sandstone. Limestone's top is under both.
             let limestone_top_m = SOIL_THICKNESS_M
-                + sandstone_thickness_m(layout.blocks.grid.sample_index(block.face, row, column));
+                + sandstone_thickness_m(layout.grid().sample_index(block.face, row, column));
             let in_first_band = water
                 + if limestone_top_m < DEFAULT_FIRST_BAND_DEPTH_M {
                     3
@@ -750,7 +750,7 @@ fn the_sizes_of_the_pieces_are_those_the_file_holds() {
     let reader = GroundReader::open(file.clone()).unwrap();
     let sizes = reader.piece_sizes();
     assert_eq!(sizes.len(), 1 + layout.band_count());
-    let surface_bytes = (layout.blocks.grid.sample_count() * 2 * size_of::<u16>()) as u64;
+    let surface_bytes = (layout.grid().sample_count() * 2 * size_of::<u16>()) as u64;
     assert_eq!(sizes[SURFACE_PIECE].inflated_bytes, surface_bytes);
     let (_, section) = ground_section(&file);
     let deflated: u64 = sizes.iter().map(|sizes| sizes.deflated_bytes).sum();
@@ -857,7 +857,7 @@ fn ground_section(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
 fn file_of_ground(description: Vec<u8>, section: &[u8]) -> Vec<u8> {
     let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
     writer
-        .begin_section(SECTION_NAME, SectionKind::Ground)
+        .begin_section(SECTION_NAME, SectionKind::Ground, description.len())
         .unwrap();
     writer.write_piece(section, 0).unwrap();
     writer.end_section(description).unwrap();

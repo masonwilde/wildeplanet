@@ -1,18 +1,16 @@
 //! Reading a field a block or a tile at a time, or whole.
 
 use std::io::{self, Read, Seek};
-use std::ops::Range;
 
 use super::{Field, FieldDescription, Values};
-use crate::blocks::{BlockId, Tile};
+use crate::blocks::{BlockId, Tile, TilePart};
 use crate::bytes::{ByteReader, malformed};
 use crate::cube::Face;
 use crate::pieces::{MAX_INFLATION_RATIO, PieceLocation};
 use crate::planet::{DirectoryEntry, PlanetReader, SectionKind};
 use crate::read_at::{PositionedReader, ReadAt};
 
-pub(super) const CANNOT_INFLATE_TO_ITS_LENGTH: &str =
-    "a field holds more than its bytes could inflate to";
+pub(super) const OVER_INFLATION_LIMIT: &str = "a field holds more than its bytes could inflate to";
 
 /// The cells of a tile that lie in one block, with their values layer after layer, each layer
 /// row by row.
@@ -28,17 +26,17 @@ pub struct FieldPatch {
 }
 
 /// What a field's entry says: what the field is and where each block's piece lies.
-struct FieldPieces {
+struct FieldSection {
     description: FieldDescription,
     locations: Vec<PieceLocation>,
     /// How many bytes the field's pieces take in the file together.
     section_len: u64,
 }
 
-impl FieldPieces {
+impl FieldSection {
     /// A field's entry read, its first piece taken to lie at `first_offset`, refusing pieces
     /// that are not one a block each inflating to exactly a block's values.
-    fn decode(entry: &DirectoryEntry, first_offset: u64) -> io::Result<FieldPieces> {
+    fn decode(entry: &DirectoryEntry, first_offset: u64) -> io::Result<FieldSection> {
         let mut rest = ByteReader(entry.description());
         let description = FieldDescription::decode(&entry.name, &mut rest)?;
         let block_len = description
@@ -51,7 +49,7 @@ impl FieldPieces {
             entry.deflated_len,
             |_, inflated_len| inflated_len == block_len,
         )?;
-        Ok(FieldPieces {
+        Ok(FieldSection {
             description,
             locations,
             section_len: entry.deflated_len,
@@ -75,7 +73,7 @@ impl FieldPieces {
             .map(|piece| u64::from(piece.inflated_len))
             .sum();
         if inflated_len > self.section_len.saturating_mul(MAX_INFLATION_RATIO as u64) {
-            return Err(malformed(CANNOT_INFLATE_TO_ITS_LENGTH));
+            return Err(malformed(OVER_INFLATION_LIMIT));
         }
         Field::from_blocks(self.description.clone(), |block| {
             self.read_block(from, block)
@@ -87,7 +85,7 @@ impl FieldPieces {
 /// every read is through a shared reference, so many threads read at once.
 pub struct FieldReader<R> {
     from: R,
-    pieces: FieldPieces,
+    pieces: FieldSection,
 }
 
 impl<R: ReadAt> FieldReader<R> {
@@ -98,7 +96,7 @@ impl<R: ReadAt> FieldReader<R> {
         let Some(entry) = field_entry(&planet, name) else {
             return Ok(None);
         };
-        let pieces = FieldPieces::decode(entry, entry.offset())?;
+        let pieces = FieldSection::decode(entry, entry.offset())?;
         Ok(Some(FieldReader { from, pieces }))
     }
 
@@ -121,12 +119,7 @@ impl<R: ReadAt> FieldReader<R> {
         let description = &self.pieces.description;
         for part in description.blocks.tile_parts(tile)? {
             let block_values = self.read_block(part.block)?;
-            let values = block_values.values_at(block_value_indices(
-                description,
-                part.block,
-                part.rows.clone(),
-                part.columns.clone(),
-            ));
+            let values = block_values.gather(tile_part_value_indices(description, &part));
             on_patch(FieldPatch {
                 face: part.block.face,
                 first_row: part.rows.start,
@@ -145,21 +138,20 @@ impl<R: ReadAt> FieldReader<R> {
     }
 }
 
-/// Where the values of these rows and columns of a face stand among their block's values:
-/// layer after layer, each row by row.
-fn block_value_indices(
+/// Where the values of a tile's part of a block stand among the block's values: layer after
+/// layer, each row by row.
+fn tile_part_value_indices(
     description: &FieldDescription,
-    block: BlockId,
-    rows: Range<u32>,
-    columns: Range<u32>,
+    part: &TilePart,
 ) -> impl Iterator<Item = usize> {
-    let blocks = description.blocks;
-    let cells_per_block = blocks.cells_per_block();
+    let block_layout = description.blocks;
+    let cells_per_block = block_layout.cells_per_block();
+    let (face, rows, columns) = (part.block.face, part.rows.clone(), part.columns.clone());
     (0..description.layer_count as usize).flat_map(move |layer| {
         let columns = columns.clone();
         rows.clone().flat_map(move |row| {
             columns.clone().map(move |column| {
-                let (_, cell) = blocks.block_and_cell_index(block.face, row, column);
+                let (_, cell) = block_layout.block_and_cell_index(face, row, column);
                 layer * cells_per_block + cell
             })
         })
@@ -181,7 +173,7 @@ impl<R: Read + Seek> PlanetReader<R> {
         let Some(entry) = field_entry(self, name) else {
             return Ok(None);
         };
-        let pieces = FieldPieces::decode(entry, 0)?;
+        let pieces = FieldSection::decode(entry, 0)?;
         let section = self.read_section_bytes(entry.offset(), pieces.section_len)?;
         pieces.read_field(&section).map(Some)
     }
@@ -190,7 +182,7 @@ impl<R: Read + Seek> PlanetReader<R> {
     /// field.
     pub fn field_description(&self, name: &str) -> io::Result<Option<FieldDescription>> {
         field_entry(self, name)
-            .map(|entry| FieldPieces::decode(entry, 0).map(|pieces| pieces.description))
+            .map(|entry| FieldSection::decode(entry, 0).map(|pieces| pieces.description))
             .transpose()
     }
 }

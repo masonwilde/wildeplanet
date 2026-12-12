@@ -83,46 +83,100 @@ pub struct Year {
     pub first_start_year_fraction: f64,
 }
 
-/// The days of 86,400 s in a twelfth of Earth's year, which the criteria's months are taken as.
+/// The Julian year, in days of [`rain::DAY_S`].
 const EARTH_DAYS_PER_YEAR: f64 = 365.25;
+
+/// The days in a twelfth of Earth's year, which the criteria's months are taken as.
 const EARTH_DAYS_PER_YEAR_PART: f64 = EARTH_DAYS_PER_YEAR / YEAR_PART_COUNT as f64;
 
 /// The half of the year centred on the northern summer solstice, in fractions of a year after
 /// the northern winter solstice.
 const NORTHERN_SUMMER: Range<f64> = 0.25..0.75;
 
-/// The criteria's own numbers, degrees Celsius and millimetres a month or a year (Beck's
-/// table 2).
-const TROPICAL_COLDEST_C: f64 = 18.0;
-const HOT_ARID_MEAN_C: f64 = 18.0;
-const TEMPERATE_COLDEST_C: f64 = 0.0;
-const WARMEST_FOR_TREES_C: f64 = 10.0;
-const WARMEST_FOR_TUNDRA_C: f64 = 0.0;
-const HOT_SUMMER_C: f64 = 22.0;
-const WARM_MONTH_C: f64 = 10.0;
-const WARM_MONTHS_FOR_WARM_SUMMER: usize = 4;
-const VERY_COLD_WINTER_C: f64 = -38.0;
-const RAINFOREST_DRIEST_MM: f64 = 60.0;
-const MONSOON_DRIEST_MM: f64 = 100.0;
-const MONSOON_YEAR_SHARE: f64 = 25.0;
-const DRY_SUMMER_DRIEST_MM: f64 = 40.0;
-const DRY_SUMMER_SHARE_OF_WINTER: f64 = 3.0;
-const DRY_WINTER_SHARE_OF_SUMMER: f64 = 10.0;
-const ONE_SEASON_SHARE: f64 = 0.7;
-const ARID_MM_PER_MEAN_C: f64 = 20.0;
-const ARID_SUMMER_RAIN_ALLOWANCE_MM: f64 = 280.0;
-const ARID_EVEN_RAIN_ALLOWANCE_MM: f64 = 140.0;
-const DESERT_SHARE_OF_ARID: f64 = 0.5;
+/// The criteria's own numbers (Beck's table 2): temperatures of the coldest month, the warmest
+/// month and the year's mean, and rain of the driest month or of the year.
+const TROPICAL_MIN_COLDEST_C: f64 = 18.0;
+const HOT_ARID_MIN_MEAN_C: f64 = 18.0;
+const TEMPERATE_MIN_COLDEST_C: f64 = 0.0;
+const POLAR_MAX_WARMEST_C: f64 = 10.0;
+const TUNDRA_MIN_WARMEST_C: f64 = 0.0;
+const HOT_SUMMER_MIN_WARMEST_C: f64 = 22.0;
+const WARM_MONTH_MIN_C: f64 = 10.0;
+const WARM_SUMMER_MIN_WARM_MONTHS: usize = 4;
+const VERY_COLD_MAX_COLDEST_C: f64 = -38.0;
+const RAINFOREST_MIN_DRIEST_MM_PER_MONTH: f64 = 60.0;
+const MONSOON_DRIEST_MM_PER_MONTH: f64 = 100.0;
+const MONSOON_YEAR_DIVISOR: f64 = 25.0;
+const DRY_SUMMER_MAX_DRIEST_MM_PER_MONTH: f64 = 40.0;
+const DRY_SUMMER_WINTER_DIVISOR: f64 = 3.0;
+const DRY_WINTER_SUMMER_DIVISOR: f64 = 10.0;
+const ONE_SEASON_FRACTION: f64 = 0.7;
+const ARID_MM_PER_YEAR_PER_MEAN_C: f64 = 20.0;
+const ARID_SUMMER_RAIN_ALLOWANCE_MM_PER_YEAR: f64 = 280.0;
+const ARID_EVEN_RAIN_ALLOWANCE_MM_PER_YEAR: f64 = 140.0;
+const DESERT_ARID_FRACTION: f64 = 0.5;
 
-/// How many classes each pattern of rain through the year has among the temperate classes and
-/// among the cold, one for each summer heat: Csa to Csc, Dsa to Dsd.
-const TEMPERATE_CLASSES_PER_RAIN_PATTERN: usize = 3;
-const COLD_CLASSES_PER_RAIN_PATTERN: usize = 4;
+/// When the rain of a temperate or cold year falls: the classes' second letter, s, w or f.
+#[derive(Clone, Copy)]
+enum RainPattern {
+    DrySummer,
+    DryWinter,
+    NoDrySeason,
+}
+
+/// How warm the summer of a temperate or cold year is: the classes' third letter, a, b, c or d.
+#[derive(Clone, Copy)]
+enum SummerHeat {
+    Hot,
+    Warm,
+    Cool,
+    /// Cool, after a very cold winter. Only a cold year has it.
+    VeryCold,
+}
+
+impl Class {
+    /// The temperate class of a rain pattern and a summer heat.
+    fn temperate(rain_pattern: RainPattern, summer_heat: SummerHeat) -> Class {
+        use RainPattern::{DrySummer, DryWinter, NoDrySeason};
+        use SummerHeat::{Cool, Hot, VeryCold, Warm};
+        match (rain_pattern, summer_heat) {
+            (DrySummer, Hot) => Class::Csa,
+            (DrySummer, Warm) => Class::Csb,
+            (DrySummer, Cool | VeryCold) => Class::Csc,
+            (DryWinter, Hot) => Class::Cwa,
+            (DryWinter, Warm) => Class::Cwb,
+            (DryWinter, Cool | VeryCold) => Class::Cwc,
+            (NoDrySeason, Hot) => Class::Cfa,
+            (NoDrySeason, Warm) => Class::Cfb,
+            (NoDrySeason, Cool | VeryCold) => Class::Cfc,
+        }
+    }
+
+    /// The cold class of a rain pattern and a summer heat.
+    fn cold(rain_pattern: RainPattern, summer_heat: SummerHeat) -> Class {
+        use RainPattern::{DrySummer, DryWinter, NoDrySeason};
+        use SummerHeat::{Cool, Hot, VeryCold, Warm};
+        match (rain_pattern, summer_heat) {
+            (DrySummer, Hot) => Class::Dsa,
+            (DrySummer, Warm) => Class::Dsb,
+            (DrySummer, Cool) => Class::Dsc,
+            (DrySummer, VeryCold) => Class::Dsd,
+            (DryWinter, Hot) => Class::Dwa,
+            (DryWinter, Warm) => Class::Dwb,
+            (DryWinter, Cool) => Class::Dwc,
+            (DryWinter, VeryCold) => Class::Dwd,
+            (NoDrySeason, Hot) => Class::Dfa,
+            (NoDrySeason, Warm) => Class::Dfb,
+            (NoDrySeason, Cool) => Class::Dfc,
+            (NoDrySeason, VeryCold) => Class::Dfd,
+        }
+    }
+}
 
 impl Year {
     /// Whether each part lies in the half year centred on the northern winter solstice, by
     /// where its middle falls.
-    fn is_in_northern_winter(&self) -> [bool; YEAR_PART_COUNT] {
+    fn parts_in_northern_winter(&self) -> [bool; YEAR_PART_COUNT] {
         std::array::from_fn(|part| {
             let middle = (self.first_start_year_fraction
                 + (part as f64 + 0.5) / YEAR_PART_COUNT as f64)
@@ -131,8 +185,12 @@ impl Year {
         })
     }
 
+    /// The year's class. Two rules here are this crate's own and were not checked against the
+    /// paper's wording: the arid classes are tested before every other, so a dry place too cold
+    /// for trees is arid and not polar, and a year that meets both the dry summer and the dry
+    /// winter rule has a dry summer only where summer is the drier half.
     pub fn class(&self) -> Class {
-        let depth_mm = self
+        let rain_mm = self
             .rain_mm_per_day
             .map(|rate| rate * EARTH_DAYS_PER_YEAR_PART);
         let mean_c = self.celsius.iter().sum::<f64>() / YEAR_PART_COUNT as f64;
@@ -145,35 +203,37 @@ impl Year {
         let warm_months = self
             .celsius
             .iter()
-            .filter(|&&celsius| celsius > WARM_MONTH_C)
+            .filter(|&&celsius| celsius > WARM_MONTH_MIN_C)
             .count();
-        let year_mm: f64 = depth_mm.iter().sum();
-        let driest_mm = depth_mm.iter().copied().fold(f64::INFINITY, f64::min);
+        let year_mm: f64 = rain_mm.iter().sum();
+        let driest_mm = rain_mm.iter().copied().fold(f64::INFINITY, f64::min);
 
-        let is_in_northern_winter = self.is_in_northern_winter();
-        let half = |northern_winter: bool| {
-            (0..YEAR_PART_COUNT).filter(move |&part| is_in_northern_winter[part] == northern_winter)
+        let parts_in_northern_winter = self.parts_in_northern_winter();
+        let half = |in_northern_winter: bool| {
+            (0..YEAR_PART_COUNT)
+                .filter(move |&part| parts_in_northern_winter[part] == in_northern_winter)
         };
-        let warmth = |northern_winter: bool| {
-            half(northern_winter)
+        let half_year_celsius_sum = |in_northern_winter: bool| {
+            half(in_northern_winter)
                 .map(|part| self.celsius[part])
                 .sum::<f64>()
         };
-        let summer_is_northern_winter = warmth(true) > warmth(false);
-        let summer = HalfYear::of(&depth_mm, half(summer_is_northern_winter));
-        let winter = HalfYear::of(&depth_mm, half(!summer_is_northern_winter));
+        let is_summer_in_northern_winter =
+            half_year_celsius_sum(true) > half_year_celsius_sum(false);
+        let summer = HalfYear::from_rain(&rain_mm, half(is_summer_in_northern_winter));
+        let winter = HalfYear::from_rain(&rain_mm, half(!is_summer_in_northern_winter));
 
-        let season_allowance_mm = if winter.total_mm > ONE_SEASON_SHARE * year_mm {
+        let season_allowance_mm = if winter.total_mm > ONE_SEASON_FRACTION * year_mm {
             0.0
-        } else if summer.total_mm > ONE_SEASON_SHARE * year_mm {
-            ARID_SUMMER_RAIN_ALLOWANCE_MM
+        } else if summer.total_mm > ONE_SEASON_FRACTION * year_mm {
+            ARID_SUMMER_RAIN_ALLOWANCE_MM_PER_YEAR
         } else {
-            ARID_EVEN_RAIN_ALLOWANCE_MM
+            ARID_EVEN_RAIN_ALLOWANCE_MM_PER_YEAR
         };
-        let arid_threshold_mm = ARID_MM_PER_MEAN_C * mean_c + season_allowance_mm;
+        let arid_threshold_mm = ARID_MM_PER_YEAR_PER_MEAN_C * mean_c + season_allowance_mm;
         if year_mm < arid_threshold_mm {
-            let is_desert = year_mm < DESERT_SHARE_OF_ARID * arid_threshold_mm;
-            let is_hot = mean_c >= HOT_ARID_MEAN_C;
+            let is_desert = year_mm < DESERT_ARID_FRACTION * arid_threshold_mm;
+            let is_hot = mean_c >= HOT_ARID_MIN_MEAN_C;
             return match (is_desert, is_hot) {
                 (true, true) => Class::BWh,
                 (true, false) => Class::BWk,
@@ -181,48 +241,51 @@ impl Year {
                 (false, false) => Class::BSk,
             };
         }
-        if coldest_c >= TROPICAL_COLDEST_C {
-            return if driest_mm >= RAINFOREST_DRIEST_MM {
+        if coldest_c >= TROPICAL_MIN_COLDEST_C {
+            let monsoon_min_driest_mm =
+                MONSOON_DRIEST_MM_PER_MONTH - year_mm / MONSOON_YEAR_DIVISOR;
+            return if driest_mm >= RAINFOREST_MIN_DRIEST_MM_PER_MONTH {
                 Class::Af
-            } else if driest_mm >= MONSOON_DRIEST_MM - year_mm / MONSOON_YEAR_SHARE {
+            } else if driest_mm >= monsoon_min_driest_mm {
                 Class::Am
             } else {
                 Class::Aw
             };
         }
-        if warmest_c <= WARMEST_FOR_TREES_C {
-            return if warmest_c > WARMEST_FOR_TUNDRA_C {
+        if warmest_c <= POLAR_MAX_WARMEST_C {
+            return if warmest_c > TUNDRA_MIN_WARMEST_C {
                 Class::ET
             } else {
                 Class::EF
             };
         }
 
-        let has_dry_summer = summer.driest_mm < DRY_SUMMER_DRIEST_MM
-            && summer.driest_mm < winter.wettest_mm / DRY_SUMMER_SHARE_OF_WINTER;
-        let has_dry_winter = winter.driest_mm < summer.wettest_mm / DRY_WINTER_SHARE_OF_SUMMER;
-        let rain_pattern = match (has_dry_summer, has_dry_winter) {
-            (true, true) if summer.total_mm < winter.total_mm => 0,
-            (true, false) => 0,
-            (_, true) => 1,
-            (false, false) => 2,
+        let meets_dry_summer_rule = summer.driest_mm < DRY_SUMMER_MAX_DRIEST_MM_PER_MONTH
+            && summer.driest_mm < winter.wettest_mm / DRY_SUMMER_WINTER_DIVISOR;
+        let meets_dry_winter_rule =
+            winter.driest_mm < summer.wettest_mm / DRY_WINTER_SUMMER_DIVISOR;
+        let is_summer_drier_half = summer.total_mm < winter.total_mm;
+        let rain_pattern = match (meets_dry_summer_rule, meets_dry_winter_rule) {
+            (true, false) => RainPattern::DrySummer,
+            (true, true) if is_summer_drier_half => RainPattern::DrySummer,
+            (_, true) => RainPattern::DryWinter,
+            (false, false) => RainPattern::NoDrySeason,
         };
-        let is_temperate = coldest_c > TEMPERATE_COLDEST_C;
-        let summer_heat = if warmest_c >= HOT_SUMMER_C {
-            0
-        } else if warm_months >= WARM_MONTHS_FOR_WARM_SUMMER {
-            1
-        } else if !is_temperate && coldest_c < VERY_COLD_WINTER_C {
-            3
+        let is_temperate = coldest_c > TEMPERATE_MIN_COLDEST_C;
+        let summer_heat = if warmest_c >= HOT_SUMMER_MIN_WARMEST_C {
+            SummerHeat::Hot
+        } else if warm_months >= WARM_SUMMER_MIN_WARM_MONTHS {
+            SummerHeat::Warm
+        } else if !is_temperate && coldest_c < VERY_COLD_MAX_COLDEST_C {
+            SummerHeat::VeryCold
         } else {
-            2
+            SummerHeat::Cool
         };
-        let (first, classes_per_rain_pattern) = if is_temperate {
-            (Class::Csa, TEMPERATE_CLASSES_PER_RAIN_PATTERN)
+        if is_temperate {
+            Class::temperate(rain_pattern, summer_heat)
         } else {
-            (Class::Dsa, COLD_CLASSES_PER_RAIN_PATTERN)
-        };
-        Class::ALL[first as usize + classes_per_rain_pattern * rain_pattern + summer_heat]
+            Class::cold(rain_pattern, summer_heat)
+        }
     }
 }
 
@@ -234,28 +297,24 @@ struct HalfYear {
 }
 
 impl HalfYear {
-    fn of(depth_mm: &[f64; YEAR_PART_COUNT], parts: impl Iterator<Item = usize>) -> HalfYear {
+    fn from_rain(rain_mm: &[f64; YEAR_PART_COUNT], parts: impl Iterator<Item = usize>) -> HalfYear {
         let mut half = HalfYear {
             total_mm: 0.0,
             driest_mm: f64::INFINITY,
             wettest_mm: f64::NEG_INFINITY,
         };
         for part in parts {
-            half.total_mm += depth_mm[part];
-            half.driest_mm = half.driest_mm.min(depth_mm[part]);
-            half.wettest_mm = half.wettest_mm.max(depth_mm[part]);
+            half.total_mm += rain_mm[part];
+            half.driest_mm = half.driest_mm.min(rain_mm[part]);
+            half.wettest_mm = half.wettest_mm.max(rain_mm[part]);
         }
         half
     }
 }
 
-/// Where a climate field's year begins, refusing a field that is not the year of the measure
-/// it is taken for.
-fn first_start_year_fraction(
-    description: &FieldDescription,
-    name: &str,
-    unit: &str,
-) -> io::Result<f64> {
+/// The fraction of a year at which a climate field's year begins, refusing a field that is not
+/// the year of the measure it is taken for.
+fn checked_year_start(description: &FieldDescription, name: &str, unit: &str) -> io::Result<f64> {
     match description.layer_names {
         LayerNames::Year {
             first_start_year_fraction,
@@ -266,7 +325,7 @@ fn first_start_year_fraction(
             Ok(first_start_year_fraction)
         }
         _ => Err(malformed(
-            "a field classed by is not the year of temperature or of rain",
+            "a field given for classing is not a year of temperature or of rain",
         )),
     }
 }
@@ -275,15 +334,14 @@ fn first_start_year_fraction(
 /// where either is not known in any part of the year. Refuses fields that are not those two,
 /// and two that do not lie on one grid from one start of the year.
 pub fn classes(temperature_year: &Field, rain_year: &Field) -> io::Result<Vec<Option<Class>>> {
-    let first_start = first_start_year_fraction(
+    let temperature_year_start = checked_year_start(
         temperature_year.description(),
         temperature::NAME,
         temperature::UNIT,
     )?;
-    let rain_first_start =
-        first_start_year_fraction(rain_year.description(), rain::NAME, rain::UNIT)?;
-    let grid = temperature_year.description().blocks.grid;
-    if grid != rain_year.description().blocks.grid || first_start != rain_first_start {
+    let rain_year_start = checked_year_start(rain_year.description(), rain::NAME, rain::UNIT)?;
+    let grid = temperature_year.description().grid();
+    if grid != rain_year.description().grid() || temperature_year_start != rain_year_start {
         return Err(malformed(
             "the temperature and the rain are not on one grid from one start of the year",
         ));
@@ -292,7 +350,7 @@ pub fn classes(temperature_year: &Field, rain_year: &Field) -> io::Result<Vec<Op
         let mut year = Year {
             celsius: [0.0; YEAR_PART_COUNT],
             rain_mm_per_day: [0.0; YEAR_PART_COUNT],
-            first_start_year_fraction: first_start,
+            first_start_year_fraction: temperature_year_start,
         };
         for part in 0..YEAR_PART_COUNT {
             year.celsius[part] = temperature_year.value(part, sample)?;
@@ -306,24 +364,22 @@ pub fn classes(temperature_year: &Field, rain_year: &Field) -> io::Result<Vec<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::climate::JANUARY_START_YEAR_FRACTION;
     use crate::cube::CubeGrid;
     use crate::field::Values;
 
-    /// Earth's January begins this fraction of a year after the December solstice.
-    const JANUARY: f64 = 0.0277;
-
     /// A year from a station's monthly normals, January first: degrees Celsius and millimetres
     /// a month, each month's depth spread over a twelfth of the year.
-    fn normals(celsius: [f64; 12], mm_per_month: [f64; 12]) -> Year {
+    fn year_from_normals(celsius: [f64; 12], mm_per_month: [f64; 12]) -> Year {
         Year {
             celsius,
             rain_mm_per_day: mm_per_month.map(|mm| mm / EARTH_DAYS_PER_YEAR_PART),
-            first_start_year_fraction: JANUARY,
+            first_start_year_fraction: JANUARY_START_YEAR_FRACTION,
         }
     }
 
     fn rome() -> Year {
-        normals(
+        year_from_normals(
             [
                 7.5, 8.2, 10.2, 12.6, 17.2, 21.1, 24.1, 24.5, 20.8, 16.4, 11.4, 8.4,
             ],
@@ -334,7 +390,7 @@ mod tests {
     }
 
     /// The same year begun `parts` later, as the other hemisphere or another calendar has it.
-    fn turned(year: Year, parts: usize, first_start_year_fraction: f64) -> Year {
+    fn shifted_year(year: Year, parts: usize, first_start_year_fraction: f64) -> Year {
         let from = |values: [f64; 12]| {
             std::array::from_fn(|part| values[(part + parts) % YEAR_PART_COUNT])
         };
@@ -345,13 +401,16 @@ mod tests {
         }
     }
 
+    /// Three of these lie near a class boundary by the normals given, so other normals of the
+    /// same city class it otherwise: Denver is arid by the summer share of its rain, Yakutsk
+    /// has its d by a January 0.6 °C under the threshold, and Mumbai is cited as Am as well.
     #[test]
     fn named_cities_have_their_published_classes() {
         let cities = [
             (
                 "Singapore",
                 Class::Af,
-                normals(
+                year_from_normals(
                     [
                         26.5, 27.1, 27.5, 28.0, 28.3, 28.3, 27.9, 27.9, 27.6, 27.6, 27.0, 26.4,
                     ],
@@ -364,7 +423,7 @@ mod tests {
             (
                 "Mumbai",
                 Class::Aw,
-                normals(
+                year_from_normals(
                     [
                         24.4, 24.9, 27.0, 28.7, 30.2, 29.2, 27.8, 27.5, 27.8, 28.7, 27.8, 25.9,
                     ],
@@ -376,7 +435,7 @@ mod tests {
             (
                 "Cairo",
                 Class::BWh,
-                normals(
+                year_from_normals(
                     [
                         14.0, 15.1, 17.6, 21.5, 24.9, 27.0, 28.4, 28.2, 26.6, 23.3, 19.5, 15.4,
                     ],
@@ -386,7 +445,7 @@ mod tests {
             (
                 "Denver",
                 Class::BSk,
-                normals(
+                year_from_normals(
                     [
                         -0.1, 1.1, 4.6, 8.6, 13.9, 19.4, 22.8, 21.8, 17.1, 10.3, 3.9, -0.7,
                     ],
@@ -399,7 +458,7 @@ mod tests {
             (
                 "Hong Kong",
                 Class::Cwa,
-                normals(
+                year_from_normals(
                     [
                         16.3, 16.8, 19.1, 22.6, 25.9, 27.9, 28.8, 28.6, 27.7, 25.5, 21.8, 17.9,
                     ],
@@ -412,7 +471,7 @@ mod tests {
             (
                 "London",
                 Class::Cfb,
-                normals(
+                year_from_normals(
                     [
                         5.2, 5.3, 7.6, 9.9, 13.3, 16.5, 18.7, 18.5, 15.7, 12.0, 8.0, 5.5,
                     ],
@@ -424,7 +483,7 @@ mod tests {
             (
                 "Moscow",
                 Class::Dfb,
-                normals(
+                year_from_normals(
                     [
                         -6.5, -6.7, -1.0, 6.7, 13.2, 17.0, 19.2, 17.0, 11.3, 5.6, -1.2, -5.2,
                     ],
@@ -436,7 +495,7 @@ mod tests {
             (
                 "Yakutsk",
                 Class::Dfd,
-                normals(
+                year_from_normals(
                     [
                         -38.6, -33.8, -20.1, -4.8, 7.5, 16.4, 19.5, 15.2, 6.1, -7.8, -27.0, -37.6,
                     ],
@@ -448,7 +507,7 @@ mod tests {
             (
                 "Nuuk",
                 Class::ET,
-                normals(
+                year_from_normals(
                     [
                         -7.4, -7.8, -8.0, -3.8, 0.6, 3.9, 6.5, 6.1, 3.5, -0.6, -3.6, -6.2,
                     ],
@@ -460,7 +519,7 @@ mod tests {
             (
                 "Vostok",
                 Class::EF,
-                normals(
+                year_from_normals(
                     [
                         -32.0, -44.3, -57.9, -64.8, -65.8, -65.3, -66.7, -67.9, -66.0, -57.1,
                         -43.3, -32.1,
@@ -476,22 +535,25 @@ mod tests {
 
     #[test]
     fn a_year_turned_half_round_as_the_other_hemisphere_has_it_keeps_its_class() {
-        assert_eq!(turned(rome(), 6, JANUARY).class(), Class::Csa);
+        assert_eq!(
+            shifted_year(rome(), 6, JANUARY_START_YEAR_FRACTION).class(),
+            Class::Csa
+        );
     }
 
     #[test]
     fn a_year_begun_a_quarter_later_is_classed_by_where_it_says_it_begins() {
         let mut dry_april = [100.0; 12];
         dry_april[3] = 20.0;
-        let summer_opens_dry = normals(rome().celsius, dry_april);
+        let summer_opens_dry = year_from_normals(rome().celsius, dry_april);
         assert_eq!(summer_opens_dry.class(), Class::Csa);
         assert_eq!(
-            turned(summer_opens_dry, 3, JANUARY + 0.25).class(),
+            shifted_year(summer_opens_dry, 3, JANUARY_START_YEAR_FRACTION + 0.25).class(),
             Class::Csa
         );
-        let said_to_begin_in_january = turned(summer_opens_dry, 3, JANUARY);
+        let mislabelled_year = shifted_year(summer_opens_dry, 3, JANUARY_START_YEAR_FRACTION);
         assert_eq!(
-            said_to_begin_in_january.class(),
+            mislabelled_year.class(),
             Class::Cfa,
             "April's drought was still found in summer"
         );
@@ -499,17 +561,17 @@ mod tests {
 
     #[test]
     fn rain_that_meets_both_dry_seasons_is_dry_summer_only_when_summer_is_the_drier_half() {
-        let warmth = [
+        let celsius = [
             2.0, 3.0, 6.0, 10.0, 14.0, 18.0, 20.0, 19.0, 15.0, 11.0, 6.0, 3.0,
         ];
-        let wet_winter = normals(
-            warmth,
+        let wet_winter = year_from_normals(
+            celsius,
             [
                 150.0, 2.0, 120.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 150.0, 150.0, 150.0,
             ],
         );
-        let wet_summer = normals(
-            warmth,
+        let wet_summer = year_from_normals(
+            celsius,
             [
                 35.0, 3.0, 35.0, 5.0, 200.0, 200.0, 200.0, 200.0, 200.0, 35.0, 35.0, 110.0,
             ],
@@ -520,7 +582,7 @@ mod tests {
 
     #[test]
     fn an_arid_year_is_arid_though_it_is_hot_enough_for_the_tropics_or_cold_enough_for_tundra() {
-        let niamey = normals(
+        let niamey = year_from_normals(
             [
                 24.3, 27.3, 31.0, 33.9, 34.0, 31.5, 29.0, 27.9, 29.0, 30.8, 28.1, 25.0,
             ],
@@ -529,7 +591,7 @@ mod tests {
             ],
         );
         assert_eq!(niamey.class(), Class::BSh);
-        let high_dry_plateau = normals(
+        let high_dry_plateau = year_from_normals(
             [
                 -2.0, -1.0, 1.0, 3.0, 5.0, 6.5, 7.0, 6.5, 5.0, 3.0, 1.0, -1.0,
             ],
@@ -543,7 +605,7 @@ mod tests {
     #[test]
     fn a_coldest_month_at_freezing_parts_temperate_from_cold() {
         let with_january_at = |celsius: f64| {
-            normals(
+            year_from_normals(
                 [
                     celsius, 2.0, 6.0, 11.0, 16.0, 21.0, 23.0, 22.0, 18.0, 12.0, 6.0, 2.0,
                 ],
@@ -562,7 +624,7 @@ mod tests {
                 winter_mm, winter_mm, winter_mm, summer_mm, summer_mm, summer_mm, summer_mm,
                 summer_mm, summer_mm, winter_mm, winter_mm, winter_mm,
             ];
-            normals(rome().celsius, mm)
+            year_from_normals(rome().celsius, mm)
         };
         assert_eq!(rain_in(60.0, 5.0).class(), Class::Csa);
         assert_eq!(rain_in(5.0, 60.0).class(), Class::BSk);
@@ -580,25 +642,26 @@ mod tests {
     }
 
     /// One year laid on every sample of a small grid as a file stores it.
-    fn laid(year: &Year) -> (Field, Field) {
+    fn fields_of_year(year: &Year) -> (Field, Field) {
         let grid = CubeGrid::new(2);
         let sample_count = grid.sample_count();
-        let part_of_each_value = || (0..YEAR_PART_COUNT * sample_count).map(|at| at / sample_count);
-        let warmth = part_of_each_value()
-            .map(|part| temperature::stored(Some(year.celsius[part])))
+        let part_of_each_value =
+            || (0..YEAR_PART_COUNT * sample_count).map(|index| index / sample_count);
+        let temperature_numbers = part_of_each_value()
+            .map(|part| temperature::stored_number(Some(year.celsius[part])))
             .collect();
-        let wet = part_of_each_value()
-            .map(|part| rain::stored(Some(year.rain_mm_per_day[part])))
+        let rain_numbers = part_of_each_value()
+            .map(|part| rain::stored_number(Some(year.rain_mm_per_day[part])))
             .collect();
         (
             Field::new(
                 temperature::description(grid, year.first_start_year_fraction),
-                Values::I16(warmth),
+                Values::I16(temperature_numbers),
             )
             .unwrap(),
             Field::new(
                 rain::description(grid, year.first_start_year_fraction),
-                Values::U16(wet),
+                Values::U16(rain_numbers),
             )
             .unwrap(),
         )
@@ -606,14 +669,18 @@ mod tests {
 
     #[test]
     fn fields_are_classed_sample_by_sample_and_a_sample_missing_any_part_has_no_class() {
-        let (warmth, wet) = laid(&rome());
-        let sample_count = warmth.description().blocks.grid.sample_count();
-        let Values::I16(mut stored) = warmth.values().clone() else {
+        let (temperature_field, rain_field) = fields_of_year(&rome());
+        let sample_count = temperature_field.description().grid().sample_count();
+        let Values::I16(mut temperature_numbers) = temperature_field.values().clone() else {
             panic!("temperature is not stored as i16");
         };
-        stored[7 * sample_count + 5] = temperature::NO_DATA;
-        let warmth = Field::new(warmth.description().clone(), Values::I16(stored)).unwrap();
-        let classed = classes(&warmth, &wet).unwrap();
+        temperature_numbers[7 * sample_count + 5] = temperature::NO_DATA;
+        let temperature_field = Field::new(
+            temperature_field.description().clone(),
+            Values::I16(temperature_numbers),
+        )
+        .unwrap();
+        let classed = classes(&temperature_field, &rain_field).unwrap();
         assert_eq!(classed[5], None);
         assert_eq!(
             classed
@@ -626,20 +693,64 @@ mod tests {
 
     #[test]
     fn fields_that_are_not_one_planets_temperature_and_rain_are_refused() {
-        let (warmth, wet) = laid(&rome());
-        assert!(classes(&warmth, &wet).is_ok());
+        let (temperature_field, rain_field) = fields_of_year(&rome());
+        assert!(classes(&temperature_field, &rain_field).is_ok());
         assert!(
-            classes(&wet, &warmth).is_err(),
+            classes(&rain_field, &temperature_field).is_err(),
             "rain taken for temperature"
         );
-        let (_, wet_begun_later) = laid(&turned(rome(), 0, JANUARY + 0.25));
-        assert!(classes(&warmth, &wet_begun_later).is_err());
+
+        let year_begun_later = shifted_year(rome(), 0, JANUARY_START_YEAR_FRACTION + 0.25);
+        let (_, rain_begun_later) = fields_of_year(&year_begun_later);
+        assert!(classes(&temperature_field, &rain_begun_later).is_err());
+
         let wider = CubeGrid::new(4);
-        let wet_on_wider_grid = Field::new(
-            rain::description(wider, JANUARY),
+        let rain_on_wider_grid = Field::new(
+            rain::description(wider, JANUARY_START_YEAR_FRACTION),
             Values::U16(vec![0; YEAR_PART_COUNT * wider.sample_count()]),
         )
         .unwrap();
-        assert!(classes(&warmth, &wet_on_wider_grid).is_err());
+        assert!(classes(&temperature_field, &rain_on_wider_grid).is_err());
+
+        let rain_numbers = rain_field.values().clone();
+        let rain_described = |description: FieldDescription, values: Values| {
+            Field::new(description, values).unwrap()
+        };
+        let in_another_unit = rain_described(
+            FieldDescription {
+                unit: "in/day".to_owned(),
+                ..rain_field.description().clone()
+            },
+            rain_numbers.clone(),
+        );
+        assert!(classes(&temperature_field, &in_another_unit).is_err());
+        let without_a_year = rain_described(
+            FieldDescription {
+                layer_names: LayerNames::Plain,
+                ..rain_field.description().clone()
+            },
+            rain_numbers,
+        );
+        assert!(classes(&temperature_field, &without_a_year).is_err());
+        let eleven_parts = rain_described(
+            FieldDescription {
+                layer_count: YEAR_PART_COUNT as u32 - 1,
+                ..rain_field.description().clone()
+            },
+            Values::U16(vec![
+                0;
+                (YEAR_PART_COUNT - 1)
+                    * rain_field.description().grid().sample_count()
+            ]),
+        );
+        assert!(classes(&temperature_field, &eleven_parts).is_err());
+    }
+
+    #[test]
+    fn on_earths_calendar_summer_is_april_to_september_or_october_to_march() {
+        let winter_months = rome().parts_in_northern_winter();
+        let [jan, feb, mar, apr, may, jun, jul, aug, sep, oct, nov, dec] = winter_months;
+        assert!(jan && feb && mar && oct && nov && dec);
+        assert!(!(apr || may || jun || jul || aug || sep));
     }
 }

@@ -8,7 +8,9 @@ use super::piece::{Band, Surface};
 use crate::blocks::BlockId;
 use crate::bytes::malformed;
 use crate::columns::{Column, ColumnState, Columns, Stratum};
-use crate::pieces::{DeflatedPiece, check_directory_lists, map_blocks_in_batches};
+use crate::pieces::{
+    DeflatedPiece, check_no_block_written, description_len_with_pieces, map_blocks_in_batches,
+};
 use crate::planet::{PlanetWriter, SectionKind};
 
 /// One block's cells being gathered for writing, row by row.
@@ -184,8 +186,8 @@ impl<W: Write> PlanetWriter<W> {
         let layout = layout.validate()?;
         let mut description = Vec::new();
         layout.encode(&mut description)?;
-        check_directory_lists(layout.piece_count(), description.len())?;
-        self.begin_section(SECTION_NAME, SectionKind::Ground)?;
+        let description_len = description_len_with_pieces(layout.piece_count(), description.len())?;
+        self.begin_section(SECTION_NAME, SectionKind::Ground, description_len)?;
         Ok(GroundWriter {
             writer: self,
             layout,
@@ -226,11 +228,7 @@ impl<W: Write> GroundWriter<'_, W> {
         &mut self,
         fill_block: impl Fn(BlockId, &mut Block) -> io::Result<()> + Sync,
     ) -> io::Result<()> {
-        if self.pieces_written != 0 {
-            return Err(malformed(
-                "every block asked for of a ground with blocks written",
-            ));
-        }
+        check_no_block_written(self.pieces_written)?;
         let layout = self.layout.clone();
         let deflate_block = |block: &mut Block, id: BlockId| {
             block.clear();

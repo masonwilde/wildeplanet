@@ -11,7 +11,7 @@ use flate2::write::DeflateEncoder;
 use crate::blocks::{BlockId, BlockLayout};
 use crate::bytes::{ByteReader, malformed};
 use crate::deflate::{map_in_parallel, thread_count};
-use crate::planet::MAX_DIRECTORY_BYTES;
+use crate::planet::TOO_MANY_PIECES;
 use crate::read_at::ReadAt;
 
 /// The bytes a section's description takes for a piece: how long it is deflated and inflated,
@@ -25,17 +25,26 @@ pub(crate) const MAX_INFLATION_RATIO: usize = 1032;
 
 /// How many blocks a thread fills and deflates before the file takes them, so a thread is
 /// started for several blocks and not for one. Measured on the test planet's ground at 8,192
-/// cells a face (2026-12-12): 98,304 blocks in 12.6 s on 32 threads, at most 4.1 ms a block.
+/// cells a face (2026-12-12): 98,304 blocks in 12.6 s on 32 threads, 4.1 ms a block on
+/// average (worked out).
 const BLOCKS_PER_THREAD: usize = 8;
 
-/// Refuses a section whose description, with a pair of lengths for each of its pieces, would be
-/// longer than the directory a reader will read.
-pub(crate) fn check_directory_lists(piece_count: usize, description_len: usize) -> io::Result<()> {
-    let listed_len = piece_count
+/// How long a section's description is once a pair of lengths for each of its pieces follows
+/// what it opens with, refusing more pieces than can be counted.
+pub(crate) fn description_len_with_pieces(
+    piece_count: usize,
+    opening_len: usize,
+) -> io::Result<usize> {
+    piece_count
         .checked_mul(PIECE_LENGTHS_BYTES)
-        .and_then(|len| len.checked_add(description_len));
-    if listed_len.is_none_or(|len| len as u64 > MAX_DIRECTORY_BYTES) {
-        return Err(malformed("more blocks than a directory can list"));
+        .and_then(|len| len.checked_add(opening_len))
+        .ok_or_else(|| malformed(TOO_MANY_PIECES))
+}
+
+/// Refuses every block being asked for of a section some of whose blocks are written.
+pub(crate) fn check_no_block_written(blocks_written: usize) -> io::Result<()> {
+    if blocks_written != 0 {
+        return Err(malformed("write_every_block after a block was written"));
     }
     Ok(())
 }
@@ -49,9 +58,9 @@ pub(crate) fn map_blocks_in_batches<S, T: Send>(
     map: impl Fn(&mut S, BlockId) -> io::Result<T> + Sync,
     mut write: impl FnMut(T) -> io::Result<()>,
 ) -> io::Result<()> {
-    let ids: Vec<BlockId> = blocks.block_ids().collect();
+    let block_ids: Vec<BlockId> = blocks.block_ids().collect();
     let threads = thread_count();
-    for batch in ids.chunks(threads * BLOCKS_PER_THREAD) {
+    for batch in block_ids.chunks(threads * BLOCKS_PER_THREAD) {
         let mapped = map_in_parallel(batch, threads, &new_scratch, |scratch, &id| {
             map(scratch, id)
         });

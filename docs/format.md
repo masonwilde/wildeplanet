@@ -270,6 +270,7 @@ A sample's value is stored × `scale` + `offset`, or no data where the stored nu
 | `Named` names not as many as `layer_count` | `a field names more or fewer layers than it holds` |
 | `block_side` not a power of two up to 1,024 that divides the grid | `a block's side is not a power of two that divides its grid's` |
 | a block of every layer over `u32::MAX` bytes | `a field of more layers than a block's piece holds` |
+| a `Year` whose `first_start_year_fraction` is not finite | `a field's year begins at no fraction of a year` |
 | piece lengths not one pair for every block | `a section's pieces are not those its blocks have` |
 | a piece not inflating to cells × layers × the stored type's bytes | `a piece longer than its block's cells can fill` |
 | piece lengths not summing to the section's | `a section's pieces are not as long as its section` |
@@ -288,20 +289,26 @@ the stored number of a value.
 | `temperature` | `climate::temperature` | `I16` | 12, `Year` | stored × 0.1 `°C`, mean air temperature of the part | −32,768 |
 | `rain` | `climate::rain` | `U16` | 12, `Year` | stored × 0.01 `mm/day`, mean rain of the part, snow as the water it melts to, a day being 86,400 s | 65,535 |
 | `biome` | `biome` | `U8` | 1 | a kind: the biome whose name the field's `category_names` give the stored number | 0 |
-| `root depth` | `root_depth` | `U16` | 1 | stored × 0.01 `m`, the depth under the solid ground above which 95 % of the roots lie | 65,535 |
+| `root_depth` | `root_depth` | `U16` | 1 | stored × 0.01 `m`, the depth under the solid ground above which 95 % of the roots lie (D95) | 65,535 |
+
+A value that is not a number is stored as not known. A value past what the type holds is stored
+as the nearest number that is not the one for not known.
 
 **Biome** lies on any grid, the ground's for a writer that knows it that finely. A reader
-matches a stored number by the name the file lists for it (`biome::biomes_by_number`) and never
-by this crate's order, so the list may grow or be reordered. A name the reader does not know is
+matches a stored number by the name the file lists for it (`biome::BiomeNumbers`) and never by
+this crate's order, so the list may grow or be reordered. A name the reader does not know is
 not known.
 
 **Root depth** lies on any grid, as biome does. It is counted down from the solid ground, as a
-column's strata are, so a reader sets it against the strata's tops. How strongly roots hold is
-not in the file: a reader says it from the biome.
+column's strata are, so a reader sets it against the strata's tops. D95 stands in for how far
+down roots bind the soil; sparse deeper roots are not said. How strongly roots hold is not in
+the file: a reader says it from the biome.
 
 **Climate** lies on a grid of its own, coarser than the ground's. The twelve layers are equal
 parts of the year, the first beginning `first_start_year_fraction` of a year after the northern
-winter solstice. Rain is a rate, so a reader multiplies by its own part's seconds.
+winter solstice. Rain is a rate, so a reader multiplies by its own part's seconds. A writer
+whose source is in calendar months spreads them onto the equal parts: a February total read as
+a rate over a twelfth comes back 7.8 % high and a 31 day month 1.8 % low (worked out).
 
 **The Köppen-Geiger class** is not stored. `climate::koppen` works it out of a year of
 temperature and rain by the criteria of Beck et al. 2018 (Scientific Data 5, 180214, table 2):
@@ -309,8 +316,13 @@ temperature and rain by the criteria of Beck et al. 2018 (Scientific Data 5, 180
 - A part of the year stands for a month. Its rain is taken as the depth the rate lays down in a
   twelfth of Earth's year, 365.25 / 12 days, so the thresholds are Earth's.
 - Summer is the warmer of the two half years centred on the solstices, by the place's own
-  temperatures. A part belongs to the half its middle falls in.
-- Arid is tested first, then tropical, then polar, then temperate against cold.
+  temperatures. A part belongs to the half its middle falls in. On Earth's calendar the halves
+  are April to September and October to March.
+- Arid is tested first, then tropical, then polar, then temperate against cold. A dry place
+  whose warmest month is at or under 10 °C is so arid and not polar.
+- A year that meets both the dry summer and the dry winter rule has a dry summer only where
+  summer is the drier half.
+- Those two rules are this crate's and were not checked against the paper's wording.
 - Thirty classes, `koppen::Class`, in Beck's order: `Af`, `Am`, `Aw`, `BWh`, `BWk`, `BSh`,
   `BSk`, `Csa`, `Csb`, `Csc`, `Cwa`, `Cwb`, `Cwc`, `Cfa`, `Cfb`, `Cfc`, `Dsa`, `Dsb`, `Dsc`,
   `Dsd`, `Dwa`, `Dwb`, `Dwc`, `Dwd`, `Dfa`, `Dfb`, `Dfc`, `Dfd`, `ET`, `EF`.
@@ -339,11 +351,24 @@ Wikipedia's List of rock types as it stood on 2026-12-12, each under one name, w
 4 `stretched`, 5 `sutured`, 6 `underthrust`. `nothing` is a known answer; 0 is not known.
 
 **Biomes**, `biome::Biome`, 15, stored by name: the fourteen terrestrial biomes of Olson et al.
-2001 in the order Ecoregions 2017 numbers them, then `rock and ice`. `tropical moist broadleaf
-forest`, `tropical dry broadleaf forest`, `tropical conifer forest`, `temperate broadleaf and
-mixed forest`, `temperate conifer forest`, `boreal forest`, `tropical grassland and savanna`,
-`temperate grassland and savanna`, `flooded grassland`, `montane grassland`, `tundra`,
-`mediterranean woodland and scrub`, `desert and xeric shrubland`, `mangrove`, `rock and ice`.
+2001 under their own names in lower case, in the order Ecoregions 2017 numbers them, then `rock
+and ice`:
+
+1. `tropical and subtropical moist broadleaf forests`
+2. `tropical and subtropical dry broadleaf forests`
+3. `tropical and subtropical coniferous forests`
+4. `temperate broadleaf and mixed forests`
+5. `temperate conifer forests`
+6. `boreal forests or taiga`
+7. `tropical and subtropical grasslands, savannas and shrublands`
+8. `temperate grasslands, savannas and shrublands`
+9. `flooded grasslands and savannas`
+10. `montane grasslands and shrublands`
+11. `tundra`
+12. `mediterranean forests, woodlands and scrub`
+13. `deserts and xeric shrublands`
+14. `mangroves`
+15. `rock and ice`
 
 ## Limits
 
@@ -362,11 +387,12 @@ The directory bounds a planet's blocks (worked out, not measured):
 - The directory lists two `u32` a piece, so a ground has at most 8,388,608 pieces: about
   2.79 million blocks of a surface and two bands.
 - With blocks of 64 a side, a face of 32,768 cells fits and one of 65,536 does not.
-- `PlanetWriter::begin_ground` refuses a layout over the limit before any block is written:
-  `more blocks than a directory can list`.
 - A field lists one piece a block, 8 bytes each: 786,432 bytes a field at 8,192 a face and
   12.6 MB at 32,768. Beside the ground's 37.7 MB at 32,768 a face, two fields on that grid fit
   under the 64 MiB and a third does not.
+- `PlanetWriter::begin_ground` and `begin_field` refuse a section whose list, with the lists of
+  every section begun before it, would pass the limit, before any of its blocks is written:
+  `more pieces than a directory can list`.
 
 ## The crate
 
@@ -384,7 +410,7 @@ re-exported at the crate root.
 | `field` | the field section |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
-| `root_depth` | the `root depth` field |
+| `root_depth` | the `root_depth` field |
 | `planet_ground` | a whole planet's ground held at once |
 | `read_at` | `ReadAt`, what `GroundReader` reads from |
 | `test_planet` | the test planet |
@@ -409,7 +435,7 @@ re-exported at the crate root.
 | Item | Gives |
 |---|---|
 | `DEFAULT_BLOCK_SIDE`, `MAX_BLOCK_SIDE` | 64, 1,024 |
-| `BlockLayout { grid, block_side }`, `BlockLayout::new(grid)` | a grid and its blocks; the default blocks |
+| `BlockLayout { grid, block_side }`, `BlockLayout::new(grid)`, `.with_block_side(block_side)` | a grid and its blocks; the default blocks; the same grid cut another way |
 | `.blocks_per_side()`, `.block_count()`, `.cells_per_block()` | counts |
 | `.block_ids()`, `.block_cells(BlockId)` | blocks in file order; a block's cells' `(row, column)` on its face |
 | `.block_and_cell_index(face, row, column)` | a cell's block and its place in the block |
@@ -436,8 +462,9 @@ re-exported at the crate root.
 | `.header`, `.entries()`, `.entry(name)` | what it holds |
 | `.read_field(name)`, `.field_description(name)` | a field held whole, or its description alone; `None` where there is no such field |
 
-A writer refuses a second section of one name, a section opened inside another, and finishing
-with a section open. After a failed write it refuses every later call: `a planet whose writing
+A writer refuses a second section of one name, a section opened inside another, a section
+whose list would overfill the directory with those before it, and finishing with a section open.
+After a failed write it refuses every later call, whatever the call: `a planet whose writing
 failed`.
 
 ### `ground`
@@ -448,7 +475,7 @@ failed`.
 |---|---|
 | `SECTION_NAME`, `DEFAULT_FIRST_BAND_DEPTH_M` | `"ground"`, 100.0 |
 | `GroundLayout { blocks, band_tops_m, recorded_traits, names }` | how a ground is cut, `blocks` a `BlockLayout` |
-| `GroundLayout::new(grid, recorded_traits)`, `.with_block_side(block_side)` | the default layout; the same with other blocks |
+| `GroundLayout::new(grid, recorded_traits)`, `.with_block_side(block_side)`, `.grid()` | the default layout; the same with other blocks; its grid |
 | `.accepts(&Columns)` | whether columns number by its names and record its traits |
 | `.band_count()`, `.band_of(top_depth_m)`, `.band_count_above(depth_m)` | bands; the band a top falls in; the bands a depth reaches |
 
@@ -494,7 +521,7 @@ keeps no blocks.
 | deflating a block short of its cells | `a block short of its cells` |
 | a block gathered for another layout | `a block of another layout` |
 | a block past the last | `more blocks than the planet has` |
-| `write_every_block` after a block was written | `every block asked for of a ground with blocks written` |
+| `write_every_block` after a block was written | `write_every_block after a block was written` |
 | `finish` short of the blocks | `the ground is short of its blocks` |
 | a piece over `u32::MAX` bytes | `a block's piece too long to store` |
 
@@ -551,11 +578,15 @@ past the column's strata.
 | Item | Gives |
 |---|---|
 | `StoredType::{U8, I16, U16, F32}`, `.size_bytes()` | the stored type |
+| `StoredType::stored_number_of(value, scale, offset, no_data)` | the number the type stores for a value: `no_data` for `None` and for what is not a number, else (value − offset) / scale, rounded and held within the type short of `no_data` for the whole types. Panics for `None` with no `no_data` |
 | `LayerNames::{Plain, Year { first_start_year_fraction }, Named(Vec<String>)}` | what the layers are |
 | `FieldDescription { name, blocks, layer_count, stored_type, scale, offset, no_data, unit, layer_names, category_names }` | the description, `blocks` a `BlockLayout` |
 | `FieldDescription::plain(name, grid, stored_type)` | one layer, scale 1, offset 0, the default blocks |
-| `.value_count()`, `.block_value_count()`, `.value_of(raw_value)` | stored numbers in the field and in a block; the value a stored number stands for, `None` for no data |
-| `Values::{U8, I16, U16, F32}`, `Values::zeroed(stored_type, len)`, `.stored_type()`, `.len()`, `.is_empty()`, `.raw_value(index)`, `.values_at(indices)` | stored numbers, layer after layer |
+| `FieldDescription::measure(name, grid, stored_type, unit, scale, no_data)` | one layer of a measure in a unit, with a number for no data |
+| `.with_block_side(block_side)`, `.grid()` | the same field in other blocks; its grid |
+| `.value_count()`, `.block_value_count()` | stored numbers in the field and in a block |
+| `.value_of(stored_number)`, `.stored_number_of(value)` | the value a stored number stands for, `None` for no data; the reverse, by `StoredType::stored_number_of` |
+| `Values::{U8, I16, U16, F32}`, `.stored_type()`, `.len()`, `.is_empty()`, `.stored_number(index)`, `.gather(indices)` | stored numbers, layer after layer; one of them; those at some places |
 | `Field::new(description, values)`, `.description()`, `.values()` | a field held whole, each layer in grid order |
 | `.value(layer, sample)` | a value, `None` for no data, panicking past its layers or samples |
 | `.block_values(BlockId)` | one block's values as the file stores them |
@@ -584,27 +615,27 @@ where each block lies. Every read is through `&self`.
 |---|---|
 | a block's values of another type or count | `a block's values are not those a block of its field holds` |
 | a block past the last | `more blocks than the field has` |
-| `write_every_block` after a block was written | `every block asked for of a field with blocks written` |
+| `write_every_block` after a block was written | `write_every_block after a block was written` |
 | `finish` short of the blocks | `the field is short of its blocks` |
-| more blocks than the directory lists | `more blocks than a directory can list` |
+| more pieces than the directory lists, with every section before | `more pieces than a directory can list` |
 
 ### `climate`
 
 | Item | Gives |
 |---|---|
 | `YEAR_PART_COUNT` | 12, the layers of a climate field |
-| `temperature::NAME`, `UNIT`, `CELSIUS_PER_STEP`, `NO_DATA` | `temperature`, `°C`, 0.1, `i16::MIN` |
+| `temperature::NAME`, `UNIT`, `SCALE_C`, `NO_DATA` | `temperature`, `°C`, 0.1, `i16::MIN` |
 | `temperature::description(grid, first_start_year_fraction)` | the field's `FieldDescription` |
-| `temperature::stored(Option<f64>)` | the stored `i16` for degrees Celsius, `NO_DATA` for `None`, clamped to what the type holds |
-| `rain::NAME`, `UNIT`, `MM_PER_DAY_PER_STEP`, `NO_DATA`, `SECONDS_PER_DAY` | `rain`, `mm/day`, 0.01, `u16::MAX`, 86,400.0 |
+| `temperature::stored_number(Option<f64>)` | the stored `i16` for degrees Celsius, `NO_DATA` for `None` and for what is not a number, held within what the type holds |
+| `rain::NAME`, `UNIT`, `SCALE_MM_PER_DAY`, `NO_DATA`, `DAY_S` | `rain`, `mm/day`, 0.01, `u16::MAX`, 86,400.0 |
 | `rain::description(grid, first_start_year_fraction)` | the field's `FieldDescription` |
-| `rain::stored(Option<f64>)` | the stored `u16` for millimetres a day, `NO_DATA` for `None`, clamped to 0 and what the type holds |
+| `rain::stored_number(Option<f64>)` | the stored `u16` for millimetres a day, `NO_DATA` for `None` and for what is not a number, held within 0 and what the type holds |
 | `koppen::Class`: `ALL`, `.name()`, `Class::from_name`, `.group()` | the thirty classes; `koppen::Group::{Tropical, Arid, Temperate, Cold, Polar}` |
 | `koppen::Year { celsius, rain_mm_per_day, first_start_year_fraction }`, `.class()` | a place's mean year and its class |
 | `koppen::classes(&Field, &Field)` | the class of every sample of a temperature and a rain field, in grid order, `None` where either is not known in any part |
 
 `koppen::classes` refuses a field that is not `temperature` or `rain` by name, unit, twelve
-layers and `Year` (`a field classed by is not the year of temperature or of rain`), and two not
+layers and `Year` (`a field given for classing is not a year of temperature or of rain`), and two not
 on one grid from one start of the year (`the temperature and the rain are not on one grid from
 one start of the year`).
 
@@ -613,18 +644,18 @@ one start of the year`).
 | Item | Gives |
 |---|---|
 | `Biome`: `ALL`, `.name()`, `Biome::from_name` | the biomes |
-| `NAME`, `NOT_KNOWN` | `biome`, 0 |
+| `NAME`, `NO_DATA` | `biome`, 0 |
 | `description(grid)` | the field's `FieldDescription`, its `category_names` the biomes' names in `Biome::ALL`'s order |
-| `stored(Option<Biome>)` | the stored `u8` in a field of `description`, `NOT_KNOWN` for `None` |
-| `biomes_by_number(&FieldDescription)` | a `Vec<Option<Biome>>` indexed by stored number, by the names the file lists: `None` at 0 and for a name not known |
+| `stored_number(Option<Biome>)` | the stored `u8` in a field of `description`, `NO_DATA` for `None` |
+| `BiomeNumbers::new(&FieldDescription)`, `.biome(stored_number)` | the biome a stored number names by the names the file lists: `None` for 0, for a name not known and for a number past the list |
 
 ### `root_depth`
 
 | Item | Gives |
 |---|---|
-| `NAME`, `UNIT`, `METRES_PER_STEP`, `NOT_KNOWN` | `root depth`, `m`, 0.01, `u16::MAX` |
+| `NAME`, `UNIT`, `SCALE_M`, `NO_DATA` | `root_depth`, `m`, 0.01, `u16::MAX` |
 | `description(grid)` | the field's `FieldDescription` |
-| `stored(Option<f64>)` | the stored `u16` for a depth in metres, `NOT_KNOWN` for `None`, clamped to 0 and 655.34 m |
+| `stored_number(Option<f64>)` | the stored `u16` for a depth in metres, `NO_DATA` for `None` and for what is not a number, held within 0 and 655.34 m |
 
 ### `planet_ground`
 
@@ -654,17 +685,17 @@ one start of the year`).
 ### `test_planet`
 
 A planet for testing readers: noise over a sea at 0, the same strata under every cell but the
-soil, which only land has, and a `biome` and a `root depth` field on the ground's grid, read off
+soil, which only land has, and a `biome` and a `root_depth` field on the ground's grid, read off
 the land's height and modelling nothing. It writes no climate.
 
 | Item | Does |
 |---|---|
 | `strata(under_sea: bool)` | the strata below, from the top down |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
-| `biome(solid_elevation_m)` | `None` under the sea; on land each of `Biome::ALL` in turn, 100 m of height each, and round again |
-| `root_depth_m(solid_elevation_m)` | `None` under the sea; on land 0.1 m deeper each 50 m of height, from 0 again after 2.9 m |
+| `biome_at_elevation(solid_elevation_m)` | `None` under the sea; on land each of `Biome::ALL` in turn, 100 m of height each, and round again |
+| `root_depth_at_elevation_m(solid_elevation_m)` | `None` under the sea; on land 0.1 m deeper each 50 m of height, from 0 again after 2.9 m |
 | `planet(name, seed, radius_m, grid)` | the planet's ground as a `PlanetGround` |
-| `write(name, seed, radius_m, grid, to)` | a file of that ground, then `biome`, then `root depth`, a block at a time, never holding the planet |
+| `write(name, seed, radius_m, grid, to)` | a file of that ground, then `biome`, then `root_depth`, a block at a time, never holding the planet |
 
 Recorded traits: `stony` and `carbon`. No bend, wear or strain.
 
@@ -726,12 +757,14 @@ to full depth.
 
 Measured 2026-12-12 on 32 threads with `test_planet`, seed 1, radius 166,886 m, default layout.
 
-| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `biome`, bytes | `root depth`, bytes |
+| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `biome`, bytes | `root_depth`, bytes |
 |---|---|---|---|---|---|---|---|
-| 128 | 406,708 | under 0.1 | 165,283 | 172,441 | 13,080 | 19,725 | 34,360 |
+| 128 | 406,744 | under 0.1 | 165,283 | 172,441 | 13,080 | 19,725 | 34,360 |
 | 8,192 | 335,562,489 | 24.8 | 118,396,275 | 149,673,362 | 53,575,680 | 4,880,385 | 8,483,386 |
 
-- At 8,192 a face a block of `biome` averages 50 bytes and one of `root depth` 86 (worked out,
+- The 8,192 row was measured before the biomes took their full names, which lengthened the
+  directory: the 128 file grew 36 bytes by it and its sections not at all.
+- At 8,192 a face a block of `biome` averages 50 bytes and one of `root_depth` 86 (worked out,
   over 98,304 blocks).
 - At 8,192 a face the file is 553,401 bytes more than its sections, the header and the
   deflated directory (worked out). The directory's lists are 786,432 bytes a field and

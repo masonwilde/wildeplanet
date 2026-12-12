@@ -38,17 +38,17 @@ const NOISE_BASE_FREQUENCY: f64 = 2.0;
 /// How many times as strong each layer of noise is as the one before it.
 const NOISE_GAIN: f64 = 0.5;
 
-/// How much height each biome takes before the next begins, in metres.
-const BIOME_BAND_M: i16 = 100;
+/// How much height each biome takes before the next begins.
+const BIOME_HEIGHT_SPAN_M: i16 = 100;
 
-/// How much height the roots keep one depth over, in metres.
-const ROOT_DEPTH_BAND_M: i16 = 50;
+/// How much height the roots keep one depth over.
+const ROOT_DEPTH_HEIGHT_SPAN_M: i16 = 50;
 
-/// How much deeper the roots reach each band of height, in metres.
-const ROOT_DEPTH_STEP_M: f64 = 0.1;
+/// How much deeper the roots reach each span of height.
+const ROOT_DEPTH_INCREMENT_M: f64 = 0.1;
 
-/// How many bands the roots deepen over before they begin from nought again.
-const ROOT_DEPTH_STEP_COUNT: i16 = 30;
+/// How many spans of height the roots deepen over before they begin from nought again.
+const ROOT_DEPTH_INCREMENT_COUNT: i16 = 30;
 
 /// The strata under the ground from the top down: a soil weathered from the bed under it
 /// unless the ground lies under the sea, two beds laid in a sea, the lower one folded since,
@@ -155,37 +155,42 @@ pub fn planet(name: &str, seed: u32, radius_m: u32, grid: CubeGrid) -> PlanetGro
     .expect("the elevations fill the grid")
 }
 
-/// The biome of ground standing this high, none under the sea: every biome in turn, a band of
+/// The biome of ground standing this high, none under the sea: every biome in turn, a span of
 /// height each, and round again.
-pub fn biome(solid_elevation_m: i16) -> Option<Biome> {
+pub fn biome_at_elevation(solid_elevation_m: i16) -> Option<Biome> {
     if is_under_sea(solid_elevation_m) {
         return None;
     }
-    let band = usize::from((solid_elevation_m / BIOME_BAND_M).unsigned_abs());
-    Some(Biome::ALL[band % Biome::ALL.len()])
+    let span = (solid_elevation_m / BIOME_HEIGHT_SPAN_M) as usize;
+    Some(Biome::ALL[span % Biome::ALL.len()])
 }
 
-/// How deep roots reach under ground standing this high, in metres, none under the sea: a step
-/// deeper each band of height, and from nought again after the deepest.
-pub fn root_depth_m(solid_elevation_m: i16) -> Option<f64> {
-    let step = (solid_elevation_m / ROOT_DEPTH_BAND_M) % ROOT_DEPTH_STEP_COUNT;
-    (!is_under_sea(solid_elevation_m)).then(|| f64::from(step) * ROOT_DEPTH_STEP_M)
+/// How deep roots reach under ground standing this high, none under the sea: an increment
+/// deeper each span of height, and from nought again after the deepest.
+pub fn root_depth_at_elevation_m(solid_elevation_m: i16) -> Option<f64> {
+    if is_under_sea(solid_elevation_m) {
+        return None;
+    }
+    let increments = (solid_elevation_m / ROOT_DEPTH_HEIGHT_SPAN_M) % ROOT_DEPTH_INCREMENT_COUNT;
+    Some(f64::from(increments) * ROOT_DEPTH_INCREMENT_M)
 }
 
 /// How high the solid ground stands at each of a block's cells, in the block's order.
 fn block_solid_elevations_m(
-    blocks: BlockLayout,
+    block_layout: BlockLayout,
     block: BlockId,
     seed: u32,
 ) -> impl Iterator<Item = i16> {
-    blocks.block_cells(block).map(move |(row, column)| {
-        solid_elevation_m(blocks.grid.sample_direction(block.face, row, column), seed)
+    block_layout.block_cells(block).map(move |(row, column)| {
+        let direction = block_layout.grid.sample_direction(block.face, row, column);
+        solid_elevation_m(direction, seed)
     })
 }
 
-/// Writes the ground [`planet`] holds, then a [`biome`] and a [`root_depth_m`] for each of its
-/// cells, holding only the blocks being deflated and never the whole planet, so a grid too wide
-/// for memory can be written, up to the blocks a directory lists ([`GroundLayout::new`]).
+/// Writes the ground [`planet`] holds, then a [`biome_at_elevation`] and a
+/// [`root_depth_at_elevation_m`] for each of its cells, holding only the blocks being deflated
+/// and never the whole planet, so a grid too wide for memory can be written, up to the blocks a
+/// directory lists ([`GroundLayout::new`]).
 pub fn write(
     name: &str,
     seed: u32,
@@ -199,13 +204,13 @@ pub fn write(
         radius_m,
     };
     let layout = GroundLayout::new(grid, RECORDED_TRAITS);
-    let blocks = layout.blocks;
+    let block_layout = layout.blocks;
     let mut writer = PlanetWriter::begin(to, &header)?;
     let mut ground = writer.begin_ground(layout)?;
     let (land_strata, seabed_strata) = (strata(false), strata(true));
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         let mut column = Vec::with_capacity(land_strata.len() + 1);
-        for solid_m in block_solid_elevations_m(blocks, id, seed) {
+        for solid_m in block_solid_elevations_m(block_layout, id, seed) {
             column.clear();
             column.extend_from_slice(if is_under_sea(solid_m) {
                 &seabed_strata
@@ -219,25 +224,25 @@ pub fn write(
     })?;
     ground.finish()?;
 
-    let mut biomes = writer.begin_field(biome::description(grid))?;
-    biomes.write_every_block(|block| {
+    let mut biome_writer = writer.begin_field(biome::description(grid))?;
+    biome_writer.write_every_block(|block| {
         Ok(Values::U8(
-            block_solid_elevations_m(blocks, block, seed)
-                .map(|solid_m| biome::stored(biome(solid_m)))
+            block_solid_elevations_m(block_layout, block, seed)
+                .map(|solid_m| biome::stored_number(biome_at_elevation(solid_m)))
                 .collect(),
         ))
     })?;
-    biomes.finish()?;
+    biome_writer.finish()?;
 
-    let mut root_depths = writer.begin_field(root_depth::description(grid))?;
-    root_depths.write_every_block(|block| {
+    let mut root_depth_writer = writer.begin_field(root_depth::description(grid))?;
+    root_depth_writer.write_every_block(|block| {
         Ok(Values::U16(
-            block_solid_elevations_m(blocks, block, seed)
-                .map(|solid_m| root_depth::stored(root_depth_m(solid_m)))
+            block_solid_elevations_m(block_layout, block, seed)
+                .map(|solid_m| root_depth::stored_number(root_depth_at_elevation_m(solid_m)))
                 .collect(),
         ))
     })?;
-    root_depths.finish()?;
+    root_depth_writer.finish()?;
     writer.finish().map(drop)
 }
 
@@ -247,6 +252,8 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::biome::BiomeNumbers;
+    use crate::field::tests::assert_within_half_scale;
     use crate::planet::PlanetReader;
 
     const SEED: u32 = 3;
@@ -298,7 +305,7 @@ mod tests {
         );
     }
 
-    fn written(grid: CubeGrid) -> Cursor<Vec<u8>> {
+    fn test_planet_file(grid: CubeGrid) -> Cursor<Vec<u8>> {
         let mut file = Vec::new();
         write("Test", SEED, RADIUS_M, grid, &mut file).unwrap();
         Cursor::new(file)
@@ -307,7 +314,7 @@ mod tests {
     #[test]
     fn written_a_block_at_a_time_its_ground_is_the_planet_held_whole() {
         let grid = CubeGrid::new(128);
-        let ground = PlanetGround::read(written(grid)).unwrap();
+        let ground = PlanetGround::read(test_planet_file(grid)).unwrap();
         assert!(
             ground == planet("Test", SEED, RADIUS_M, grid),
             "the two grounds differ"
@@ -317,25 +324,27 @@ mod tests {
     #[test]
     fn the_land_has_a_biome_and_a_root_depth_by_its_height_and_the_sea_has_neither() {
         let grid = CubeGrid::new(128);
-        let mut reader = PlanetReader::open(written(grid)).unwrap();
-        let biomes = reader.read_field(biome::NAME).unwrap().unwrap();
-        let root_depths = reader.read_field(root_depth::NAME).unwrap().unwrap();
-        let biomes_by_number = biome::biomes_by_number(biomes.description());
+        let mut reader = PlanetReader::open(test_planet_file(grid)).unwrap();
+        let biome_field = reader.read_field(biome::NAME).unwrap().unwrap();
+        let root_depth_field = reader.read_field(root_depth::NAME).unwrap().unwrap();
+        let biome_numbers = BiomeNumbers::new(biome_field.description());
         let mut biomes_seen = BTreeSet::new();
         let mut root_depths_seen = BTreeSet::new();
         for (sample, direction) in sample_directions(grid).enumerate() {
             let solid_m = solid_elevation_m(direction, SEED);
-            let number = biomes.values().raw_value(sample) as usize;
-            let depth_m = root_depths.value(0, sample);
-            assert_eq!(biomes_by_number[number], biome(solid_m), "sample {sample}");
+            let biome_number = biome_field.values().stored_number(sample) as u8;
+            let depth_m = root_depth_field.value(0, sample);
+            assert_eq!(
+                biome_numbers.biome(biome_number),
+                biome_at_elevation(solid_m),
+                "sample {sample}"
+            );
             assert_eq!(depth_m.is_none(), is_under_sea(solid_m), "sample {sample}");
-            if let (Some(depth_m), Some(expected_m)) = (depth_m, root_depth_m(solid_m)) {
-                assert!(
-                    (depth_m - expected_m).abs() < ROOT_DEPTH_STEP_M / 2.0,
-                    "{depth_m} m of roots for {expected_m} at sample {sample}"
-                );
-                biomes_seen.insert(number);
-                root_depths_seen.insert(root_depth::stored(Some(depth_m)));
+            if let (Some(depth_m), Some(written_m)) = (depth_m, root_depth_at_elevation_m(solid_m))
+            {
+                assert_within_half_scale(depth_m, written_m, root_depth::SCALE_M);
+                biomes_seen.insert(biome_number);
+                root_depths_seen.insert(root_depth::stored_number(Some(depth_m)));
             }
         }
         assert!(
@@ -347,18 +356,27 @@ mod tests {
     }
 
     #[test]
-    fn height_gives_each_biome_and_each_root_depth_its_band_and_begins_again() {
-        assert_eq!(biome(-1), None);
-        assert_eq!(root_depth_m(-1), None);
-        assert_eq!(biome(0), Some(Biome::ALL[0]));
-        assert_eq!(biome(BIOME_BAND_M - 1), Some(Biome::ALL[0]));
-        assert_eq!(biome(BIOME_BAND_M), Some(Biome::ALL[1]));
-        let biome_count = Biome::ALL.len() as i16;
-        assert_eq!(biome(BIOME_BAND_M * biome_count), Some(Biome::ALL[0]));
-        assert_eq!(root_depth_m(0), Some(0.0));
-        assert_eq!(root_depth_m(ROOT_DEPTH_BAND_M), Some(ROOT_DEPTH_STEP_M));
+    fn height_gives_each_biome_and_each_root_depth_its_span_and_begins_again() {
+        assert_eq!(biome_at_elevation(-1), None);
+        assert_eq!(root_depth_at_elevation_m(-1), None);
+        assert_eq!(biome_at_elevation(0), Some(Biome::ALL[0]));
         assert_eq!(
-            root_depth_m(ROOT_DEPTH_BAND_M * ROOT_DEPTH_STEP_COUNT),
+            biome_at_elevation(BIOME_HEIGHT_SPAN_M - 1),
+            Some(Biome::ALL[0])
+        );
+        assert_eq!(biome_at_elevation(BIOME_HEIGHT_SPAN_M), Some(Biome::ALL[1]));
+        let biome_count = Biome::ALL.len() as i16;
+        assert_eq!(
+            biome_at_elevation(BIOME_HEIGHT_SPAN_M * biome_count),
+            Some(Biome::ALL[0])
+        );
+        assert_eq!(root_depth_at_elevation_m(0), Some(0.0));
+        assert_eq!(
+            root_depth_at_elevation_m(ROOT_DEPTH_HEIGHT_SPAN_M),
+            Some(ROOT_DEPTH_INCREMENT_M)
+        );
+        assert_eq!(
+            root_depth_at_elevation_m(ROOT_DEPTH_HEIGHT_SPAN_M * ROOT_DEPTH_INCREMENT_COUNT),
             Some(0.0)
         );
     }

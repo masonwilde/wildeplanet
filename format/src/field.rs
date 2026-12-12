@@ -1,15 +1,15 @@
 //! A field of a `.wp` file: one value for each sample of a grid of its own, in one layer or
 //! several, with everything a reader needs to read it said beside it in the file's directory.
 //!
-//! A field is stored in blocks, the squares its grid is cut into by the rule the ground's is
-//! (`blocks`), each block's values in every layer deflated together as one piece. A reader
+//! A field is stored in blocks, the squares its grid is cut into by the same rule as the
+//! ground's (`blocks`), each block's values in every layer deflated together as one piece. A reader
 //! takes a block or a tile at a time ([`FieldReader`]) or the field whole ([`Field`]).
 
 mod read;
 mod write;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io;
 
@@ -44,6 +44,47 @@ impl StoredType {
             StoredType::U16 => size_of::<u16>(),
             StoredType::F32 => size_of::<f32>(),
         }
+    }
+
+    /// The least and the greatest number the type stores.
+    fn range(self) -> (f64, f64) {
+        match self {
+            StoredType::U8 => (f64::from(u8::MIN), f64::from(u8::MAX)),
+            StoredType::I16 => (f64::from(i16::MIN), f64::from(i16::MAX)),
+            StoredType::U16 => (f64::from(u16::MIN), f64::from(u16::MAX)),
+            StoredType::F32 => (f64::from(f32::MIN), f64::from(f32::MAX)),
+        }
+    }
+
+    fn is_whole(self) -> bool {
+        self != StoredType::F32
+    }
+
+    /// The number this type stores for a value in a field of this scale, offset and number for
+    /// no data. [`FieldDescription::stored_number_of`] says what it gives.
+    pub fn stored_number_of(
+        self,
+        value: Option<f64>,
+        scale: f64,
+        offset: f64,
+        no_data: Option<f64>,
+    ) -> f64 {
+        let Some(value) = value.filter(|value| !value.is_nan()) else {
+            return no_data
+                .expect("a field with no number for no data cannot store a value not known");
+        };
+        let stored_number = (value - offset) / scale;
+        if !self.is_whole() {
+            return stored_number;
+        }
+        let (mut min_stored, mut max_stored) = self.range();
+        if no_data == Some(min_stored) {
+            min_stored += 1.0;
+        }
+        if no_data == Some(max_stored) {
+            max_stored -= 1.0;
+        }
+        stored_number.round().clamp(min_stored, max_stored)
     }
 
     fn code(self) -> u8 {
@@ -115,34 +156,87 @@ impl FieldDescription {
         }
     }
 
+    /// One layer of a measure in a unit, a sample's value its stored number times `scale`, with
+    /// a stored number that means no data, in the blocks a grid is given unless it says
+    /// otherwise.
+    pub fn measure(
+        name: &str,
+        grid: CubeGrid,
+        stored_type: StoredType,
+        unit: &str,
+        scale: f64,
+        no_data: f64,
+    ) -> FieldDescription {
+        FieldDescription {
+            scale,
+            no_data: Some(no_data),
+            unit: unit.to_owned(),
+            ..FieldDescription::plain(name, grid, stored_type)
+        }
+    }
+
+    /// The same field cut into blocks of another side.
+    pub fn with_block_side(self, block_side: u32) -> FieldDescription {
+        FieldDescription {
+            blocks: self.blocks.with_block_side(block_side),
+            ..self
+        }
+    }
+
+    pub fn grid(&self) -> CubeGrid {
+        self.blocks.grid
+    }
+
     /// How many stored numbers the field holds, `usize::MAX` for more than that.
     pub fn value_count(&self) -> usize {
         usize::try_from(self.wide_value_count()).unwrap_or(usize::MAX)
     }
 
-    /// How many stored numbers one block holds, every layer together.
+    /// How many stored numbers one block holds, every layer together, `usize::MAX` for more
+    /// than that.
     pub fn block_value_count(&self) -> usize {
-        self.blocks
-            .cells_per_block()
-            .saturating_mul(self.layer_count as usize)
+        usize::try_from(self.wide_block_value_count()).unwrap_or(usize::MAX)
     }
 
     /// The count of stored numbers in a type no description overflows.
     fn wide_value_count(&self) -> u128 {
-        let cells_per_side = u128::from(self.blocks.grid.cells_per_side());
+        let cells_per_side = u128::from(self.grid().cells_per_side());
         Face::ALL.len() as u128 * cells_per_side * cells_per_side * u128::from(self.layer_count)
     }
 
-    /// How many bytes the field's values take held whole, none for more than memory counts.
-    fn len_bytes(&self) -> Option<usize> {
-        usize::try_from(self.wide_value_count() * self.stored_type.size_bytes() as u128).ok()
+    /// The count of a block's stored numbers in a type no description overflows.
+    fn wide_block_value_count(&self) -> u128 {
+        u128::from(self.blocks.block_side).pow(2) * u128::from(self.layer_count)
+    }
+
+    /// How many stored numbers the field holds, refusing one whose values held whole are more
+    /// bytes than memory counts.
+    fn whole_value_count(&self) -> io::Result<usize> {
+        usize::try_from(self.wide_value_count() * self.stored_type.size_bytes() as u128)
+            .map(|_| self.value_count())
+            .map_err(|_| malformed("a field too large to hold whole"))
     }
 
     /// How many bytes a block's piece inflates to, none for more than a piece's length says.
     pub(crate) fn block_len_bytes(&self) -> Option<u32> {
-        self.block_value_count()
-            .checked_mul(self.stored_type.size_bytes())
-            .and_then(|len| u32::try_from(len).ok())
+        u32::try_from(self.wide_block_value_count() * self.stored_type.size_bytes() as u128).ok()
+    }
+
+    /// The value a stored number stands for, none for the number that means no data.
+    pub fn value_of(&self, stored_number: f64) -> Option<f64> {
+        let is_no_data = self.no_data.is_some_and(|no_data| {
+            stored_number == no_data || (stored_number.is_nan() && no_data.is_nan())
+        });
+        (!is_no_data).then(|| stored_number * self.scale + self.offset)
+    }
+
+    /// The stored number that stands for a value, the reverse of [`Self::value_of`]: the
+    /// nearest the stored type holds that does not mean no data. No value, and one that is not
+    /// a number, give the number that means no data. Panics for those in a field with no such
+    /// number.
+    pub fn stored_number_of(&self, value: Option<f64>) -> f64 {
+        self.stored_type
+            .stored_number_of(value, self.scale, self.offset, self.no_data)
     }
 
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
@@ -209,7 +303,8 @@ impl FieldDescription {
     }
 
     /// Refuses a field whose blocks do not cut its grid, one of more layers than a block's
-    /// piece holds, and one that names more or fewer layers than it holds.
+    /// piece holds, one that names more or fewer layers than it holds, and a year that begins
+    /// at no number.
     pub(crate) fn validate(self) -> io::Result<FieldDescription> {
         self.blocks.validate()?;
         if self.block_len_bytes().is_none() {
@@ -221,6 +316,11 @@ impl FieldDescription {
             LayerNames::Named(names) if names.len() != self.layer_count as usize => Err(malformed(
                 "a field names more or fewer layers than it holds",
             )),
+            LayerNames::Year {
+                first_start_year_fraction,
+            } if !first_start_year_fraction.is_finite() => {
+                Err(malformed("a field's year begins at no fraction of a year"))
+            }
             _ => Ok(self),
         }
     }
@@ -260,7 +360,7 @@ pub enum Values {
 
 impl Values {
     /// This many values of a type, each nought.
-    pub fn zeroed(stored_type: StoredType, len: usize) -> Values {
+    pub(crate) fn zeroed(stored_type: StoredType, len: usize) -> Values {
         match stored_type {
             StoredType::U8 => Values::U8(vec![0; len]),
             StoredType::I16 => Values::I16(vec![0; len]),
@@ -291,8 +391,8 @@ impl Values {
         self.len() == 0
     }
 
-    /// A stored number before its field's scale and offset are applied.
-    pub fn raw_value(&self, index: usize) -> f64 {
+    /// A stored number, before its field's scale and offset are applied.
+    pub fn stored_number(&self, index: usize) -> f64 {
         match self {
             Values::U8(values) => f64::from(values[index]),
             Values::I16(values) => f64::from(values[index]),
@@ -302,7 +402,7 @@ impl Values {
     }
 
     /// The values at these places, in the places' order.
-    pub fn values_at(&self, indices: impl Iterator<Item = usize>) -> Values {
+    pub fn gather(&self, indices: impl Iterator<Item = usize>) -> Values {
         match self {
             Values::U8(values) => Values::U8(indices.map(|index| values[index]).collect()),
             Values::I16(values) => Values::I16(indices.map(|index| values[index]).collect()),
@@ -313,17 +413,17 @@ impl Values {
 
     /// Sets the values at these places to another's values, in order. Panics for values of
     /// another type.
-    fn set_values_at(&mut self, indices: impl Iterator<Item = usize>, from: &Values) {
-        fn set<T: Copy>(into: &mut [T], indices: impl Iterator<Item = usize>, from: &[T]) {
+    fn scatter(&mut self, indices: impl Iterator<Item = usize>, source: &Values) {
+        fn set<T: Copy>(into: &mut [T], indices: impl Iterator<Item = usize>, numbers: &[T]) {
             indices
-                .zip(from)
-                .for_each(|(index, &value)| into[index] = value);
+                .zip(numbers)
+                .for_each(|(index, &number)| into[index] = number);
         }
-        match (self, from) {
-            (Values::U8(into), Values::U8(from)) => set(into, indices, from),
-            (Values::I16(into), Values::I16(from)) => set(into, indices, from),
-            (Values::U16(into), Values::U16(from)) => set(into, indices, from),
-            (Values::F32(into), Values::F32(from)) => set(into, indices, from),
+        match (self, source) {
+            (Values::U8(into), Values::U8(numbers)) => set(into, indices, numbers),
+            (Values::I16(into), Values::I16(numbers)) => set(into, indices, numbers),
+            (Values::U16(into), Values::U16(numbers)) => set(into, indices, numbers),
+            (Values::F32(into), Values::F32(numbers)) => set(into, indices, numbers),
             _ => panic!("values of two types"),
         }
     }
@@ -369,13 +469,11 @@ impl Field {
     /// named layers are not as many as it holds.
     pub fn new(description: FieldDescription, values: Values) -> io::Result<Field> {
         let description = description.validate()?;
-        if description.len_bytes().is_none() {
-            return Err(malformed("a field too large to hold whole"));
-        }
+        let value_count = description.whole_value_count()?;
         if values.stored_type() != description.stored_type {
             return Err(malformed("a field's values are not of the type it stores"));
         }
-        if values.len() != description.value_count() {
+        if values.len() != value_count {
             return Err(malformed("a field does not fill the grid it names"));
         }
         Ok(Field {
@@ -389,13 +487,10 @@ impl Field {
         description: FieldDescription,
         mut block_values: impl FnMut(BlockId) -> io::Result<Values>,
     ) -> io::Result<Field> {
-        let len = description
-            .len_bytes()
-            .map(|_| description.value_count())
-            .ok_or_else(|| malformed("a field too large to hold whole"))?;
-        let mut values = Values::zeroed(description.stored_type, len);
+        let value_count = description.whole_value_count()?;
+        let mut values = Values::zeroed(description.stored_type, value_count);
         for block in description.blocks.block_ids() {
-            values.set_values_at(
+            values.scatter(
                 description.block_value_indices(block),
                 &block_values(block)?,
             );
@@ -419,29 +514,21 @@ impl Field {
     /// in the block's order.
     pub fn block_values(&self, block: BlockId) -> Values {
         self.values
-            .values_at(self.description.block_value_indices(block))
+            .gather(self.description.block_value_indices(block))
     }
 
     /// The value at a sample of one layer, none where the sample stores no data. Panics for a
     /// layer or a sample the field does not have.
     pub fn value(&self, layer: usize, sample: usize) -> Option<f64> {
-        let samples_per_layer = self.description.blocks.grid.sample_count();
+        let samples_per_layer = self.description.grid().sample_count();
         assert!(sample < samples_per_layer, "a field has no sample {sample}");
         assert!(
             layer < self.description.layer_count as usize,
             "a field has no layer {layer}"
         );
-        self.description
-            .value_of(self.values.raw_value(layer * samples_per_layer + sample))
-    }
-}
-
-impl FieldDescription {
-    /// The value a stored number stands for, none for the number that means no data.
-    pub fn value_of(&self, raw_value: f64) -> Option<f64> {
-        let is_no_data = self.no_data.is_some_and(|no_data| {
-            raw_value == no_data || (raw_value.is_nan() && no_data.is_nan())
-        });
-        (!is_no_data).then(|| raw_value * self.scale + self.offset)
+        self.description.value_of(
+            self.values
+                .stored_number(layer * samples_per_layer + sample),
+        )
     }
 }

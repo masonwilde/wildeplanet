@@ -9,23 +9,23 @@ use crate::field::{FieldDescription, StoredType};
 use crate::material::named_list;
 
 named_list! {
-    /// A biome: the fourteen terrestrial biomes of Olson et al. 2001 in the order Ecoregions
-    /// 2017 numbers them, then bare rock and ice.
+    /// A biome: the fourteen terrestrial biomes of Olson et al. 2001 under their own names, in
+    /// the order Ecoregions 2017 numbers them, then bare rock and ice.
     Biome {
-        TropicalMoistBroadleafForest = "tropical moist broadleaf forest",
-        TropicalDryBroadleafForest = "tropical dry broadleaf forest",
-        TropicalConiferForest = "tropical conifer forest",
-        TemperateBroadleafMixedForest = "temperate broadleaf and mixed forest",
-        TemperateConiferForest = "temperate conifer forest",
-        BorealForest = "boreal forest",
-        TropicalGrasslandSavanna = "tropical grassland and savanna",
-        TemperateGrasslandSavanna = "temperate grassland and savanna",
-        FloodedGrassland = "flooded grassland",
-        MontaneGrassland = "montane grassland",
+        TropicalMoistBroadleafForests = "tropical and subtropical moist broadleaf forests",
+        TropicalDryBroadleafForests = "tropical and subtropical dry broadleaf forests",
+        TropicalConiferousForests = "tropical and subtropical coniferous forests",
+        TemperateBroadleafMixedForests = "temperate broadleaf and mixed forests",
+        TemperateConiferForests = "temperate conifer forests",
+        BorealForests = "boreal forests or taiga",
+        TropicalGrasslands = "tropical and subtropical grasslands, savannas and shrublands",
+        TemperateGrasslands = "temperate grasslands, savannas and shrublands",
+        FloodedGrasslands = "flooded grasslands and savannas",
+        MontaneGrasslands = "montane grasslands and shrublands",
         Tundra = "tundra",
-        MediterraneanWoodlandScrub = "mediterranean woodland and scrub",
-        DesertXericShrubland = "desert and xeric shrubland",
-        Mangrove = "mangrove",
+        MediterraneanForests = "mediterranean forests, woodlands and scrub",
+        Deserts = "deserts and xeric shrublands",
+        Mangroves = "mangroves",
         RockAndIce = "rock and ice",
     }
 }
@@ -33,13 +33,16 @@ named_list! {
 pub const NAME: &str = "biome";
 
 /// The stored number of a sample whose biome is not known, as over the sea.
-pub const NOT_KNOWN: u8 = 0;
+pub const NO_DATA: u8 = 0;
 
-/// What a file says of the field on a grid: one layer of kinds, each biome's name listed from
-/// 1 up in [`Biome::ALL`]'s order.
+/// The stored number of the first biome a field lists, the rest following in order.
+const FIRST_STORED_NUMBER: u8 = NO_DATA + 1;
+
+/// What a file says of the field on a grid: one layer of kinds, each biome's name listed in
+/// [`Biome::ALL`]'s order.
 pub fn description(grid: CubeGrid) -> FieldDescription {
     FieldDescription {
-        no_data: Some(f64::from(NOT_KNOWN)),
+        no_data: Some(f64::from(NO_DATA)),
         category_names: Biome::ALL
             .iter()
             .map(|biome| biome.name().to_owned())
@@ -48,23 +51,32 @@ pub fn description(grid: CubeGrid) -> FieldDescription {
     }
 }
 
-/// What a sample of a field of [`description`] stores for a biome, or for one not known.
-pub fn stored(biome: Option<Biome>) -> u8 {
-    biome.map_or(NOT_KNOWN, |biome| biome as u8 + 1)
+/// What a sample of a field of [`description`] stores for a biome, [`NO_DATA`] for none.
+pub fn stored_number(biome: Option<Biome>) -> u8 {
+    biome.map_or(NO_DATA, |biome| biome as u8 + FIRST_STORED_NUMBER)
 }
 
 /// The biome each stored number of a file's field names, by the names the file lists and not
-/// by this crate's order, so a file written from another list reads true. Nought and a name
-/// this crate does not know are none, and so is a number past the vector's end.
-pub fn biomes_by_number(description: &FieldDescription) -> Vec<Option<Biome>> {
-    std::iter::once(None)
-        .chain(
+/// by this crate's order, so a file written from another list reads true.
+pub struct BiomeNumbers(Vec<Option<Biome>>);
+
+impl BiomeNumbers {
+    pub fn new(description: &FieldDescription) -> BiomeNumbers {
+        BiomeNumbers(
             description
                 .category_names
                 .iter()
-                .map(|name| Biome::from_name(name)),
+                .map(|name| Biome::from_name(name))
+                .collect(),
         )
-        .collect()
+    }
+
+    /// The biome a stored number names, none for [`NO_DATA`], for a name this crate does not
+    /// know and for a number past the file's list.
+    pub fn biome(&self, stored_number: u8) -> Option<Biome> {
+        let index = stored_number.checked_sub(FIRST_STORED_NUMBER)?;
+        self.0.get(usize::from(index)).copied().flatten()
+    }
 }
 
 #[cfg(test)]
@@ -90,16 +102,16 @@ mod tests {
     #[test]
     fn biomes_written_to_a_file_read_back_and_the_sea_has_none() {
         let grid = CubeGrid::new(4);
-        let biome_at = |sample: usize| {
+        let biome_of_sample = |sample: usize| {
             (sample % (Biome::ALL.len() + 1))
                 .checked_sub(1)
-                .map(|at| Biome::ALL[at])
+                .map(|index| Biome::ALL[index])
         };
         let field = Field::new(
             description(grid),
             Values::U8(
                 (0..grid.sample_count())
-                    .map(|sample| stored(biome_at(sample)))
+                    .map(|sample| stored_number(biome_of_sample(sample)))
                     .collect(),
             ),
         )
@@ -108,31 +120,41 @@ mod tests {
         writer.write_field(&field).unwrap();
         let mut planet = PlanetReader::open(writer.finish().unwrap()).unwrap();
         let field = planet.read_field(NAME).unwrap().unwrap();
-        let biomes = biomes_by_number(field.description());
-        let Values::U8(numbers) = field.values() else {
+        let biome_numbers = BiomeNumbers::new(field.description());
+        let Values::U8(stored_numbers) = field.values() else {
             panic!("biomes are not stored as u8");
         };
-        for (sample, &number) in numbers.iter().enumerate() {
+        for (sample, &stored_number) in stored_numbers.iter().enumerate() {
             assert_eq!(
-                biomes[usize::from(number)],
-                biome_at(sample),
+                biome_numbers.biome(stored_number),
+                biome_of_sample(sample),
                 "sample {sample}"
             );
-            assert_eq!(field.value(0, sample).is_none(), biome_at(sample).is_none());
+            assert_eq!(
+                field.value(0, sample).is_none(),
+                biome_of_sample(sample).is_none()
+            );
         }
     }
 
     #[test]
     fn a_file_listing_other_names_in_another_order_is_read_by_name() {
         let listed = FieldDescription {
-            category_names: ["tundra", "kelp forest", "mangrove"]
+            category_names: ["tundra", "kelp forest", "mangroves"]
                 .map(str::to_owned)
                 .to_vec(),
             ..description(CubeGrid::new(1))
         };
+        let biome_numbers = BiomeNumbers::new(&listed);
         assert_eq!(
-            biomes_by_number(&listed),
-            [None, Some(Biome::Tundra), None, Some(Biome::Mangrove)]
+            [0, 1, 2, 3, 4].map(|stored_number| biome_numbers.biome(stored_number)),
+            [
+                None,
+                Some(Biome::Tundra),
+                None,
+                Some(Biome::Mangroves),
+                None
+            ]
         );
     }
 }
