@@ -64,6 +64,10 @@ impl<'a> ByteReader<'a> {
         self.array().map(u64::from_le_bytes)
     }
 
+    pub(crate) fn f32(&mut self) -> io::Result<f32> {
+        self.array().map(f32::from_le_bytes)
+    }
+
     pub(crate) fn f64(&mut self) -> io::Result<f64> {
         self.array().map(f64::from_le_bytes)
     }

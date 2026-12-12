@@ -1,0 +1,516 @@
+# The `.wp` planet file
+
+The file the `wildeplanet-format` crate (`format/`) writes and reads, and the crate's interface.
+
+## Conventions
+
+- Every number is little-endian.
+- A text is a `u16` count of bytes, then that many bytes of UTF-8.
+- A value not known is 0 where it is a number into a list, and NaN where it is a measure.
+- A deflate stream is raw deflate, with no zlib or gzip wrapper.
+
+## The grid
+
+`cube::CubeGrid`: an equiangular cube sphere, six faces of `cells_per_side` × `cells_per_side`
+cells.
+
+- Grid order: face by face in `Face::ALL`'s order (`PlusX`, `MinusX`, `PlusY`, `MinusY`, `PlusZ`,
+  `MinusZ`), row by row, along a row. `CubeGrid::sample_index(face, row, column)` gives it.
+- A cell is named by its row, then its column, in every call of the crate. A face coordinate is
+  `(u, v)`, `u` along a row and `v` down the rows.
+- A cell's sample is at face coordinate `(column + 0.5, row + 0.5)` on a face running from 0 to
+  `cells_per_side` each way.
+- A grid is stored as its `cells_per_side`, a `u32`. A file that stores 0 is refused.
+  `CubeGrid::new(0)` is taken as 1.
+
+## The container
+
+| Part | Bytes | Deflated |
+|---|---|---|
+| `MAGIC`, `wplanet\0` | 8 | no |
+| `VERSION`, 2 | `u32` | no |
+| name | text | no |
+| seed | `u32` | no |
+| radius, metres | `u32` | no |
+| sections, one after another | | each in its kind's way |
+| directory | | one stream |
+| where the directory starts | `u64` | no |
+| `wplanend` | 8 | no |
+
+- The last 16 bytes say where the directory is. A reader opens the file from its end.
+- No section is required and none comes first. No two sections share a name.
+
+**The directory**, inflated: a `u32` count of sections, then for each:
+
+| Part | Bytes |
+|---|---|
+| name | text |
+| kind: 1 field, 2 ground, any other number a `SectionKind::Other` | `u8` |
+| where the section starts in the file | `u64` |
+| its length in the file | `u64` |
+| its length inflated | `u64` |
+| length of its description | `u32` |
+| its description, in its kind's layout | |
+
+A reader lists a section of a kind it does not know as `SectionKind::Other(code)` and passes over
+it.
+
+**Refused on opening** (`io::ErrorKind::InvalidData`):
+
+| Refused | Error text |
+|---|---|
+| first 8 bytes not `MAGIC` | `not a wildeplanet file` |
+| a version other than 2 | `a version of the planet file this reader does not read` |
+| no tail, or a tail pointing outside the file | `a planet cut short` |
+| a directory inflating past 64 MiB | `a directory longer than a reader will read` |
+| a section past the directory's start | `a section lies outside the file` |
+| two sections of one name | `a second section of one name` |
+| bytes after the last counted entry | `the directory holds more than the sections it counts` |
+
+## The ground
+
+One section named `ground` (`ground::SECTION_NAME`), kind 2. Every cell's surface and column, cut
+into blocks a reader inflates one at a time.
+
+**Blocks.** A block is a square of `block_side` × `block_side` cells on one face.
+
+- `block_side` is a power of two that divides `cells_per_side`, at most `MAX_BLOCK_SIDE` (1,024).
+- `GroundLayout::new` gives the largest power of two up to `DEFAULT_BLOCK_SIDE` (64) that divides
+  `cells_per_side`.
+- Block order: face by face, row by row, along a row (`GroundLayout::blocks`).
+- Cell order within a block: row by row, along a row (`GroundLayout::block_cells`).
+
+**Pieces.** A block is stored as pieces, each its own deflate stream, in this order:
+
+| Piece | Holds |
+|---|---|
+| surface | each cell's elevation and the water and ice on it |
+| band 0 | each cell's water and ice, the strata whose tops lie above the first band top, and each column's state |
+| band *k*, *k* ≥ 1 | each cell's strata whose tops lie from band top *k*−1 down to band top *k* |
+
+**Bands.**
+
+- Depth is counted down from the solid ground, under any water and ice at the column's top.
+  Water and ice at the top are always in band 0.
+- A stratum lies whole in the band its top's depth falls in, however far down it reaches.
+- A stratum whose top lies exactly on a band top is in the deeper band.
+- A stratum of thickness not known reaches down without end: every stratum under it is in the
+  last band.
+- A thickness under 0 read from a file counts as 0.
+- A column is band 0's strata, then band 1's, and so on.
+- A band piece is no bytes, inflated length 0, where neither it nor any deeper band of the block
+  holds a stratum. Band 0 is always stored. A band holding no strata over a band that holds some
+  is stored.
+- `GroundLayout::new` gives two bands cut at `DEFAULT_FIRST_BAND_DEPTH_M` (100.0 m).
+
+**The description:**
+
+| Part | Bytes |
+|---|---|
+| grid, `cells_per_side` | `u32` |
+| `block_side`, cells | `u32` |
+| recorded traits: bit 0 stony, bit 1 carbon, bit 2 rust | `u8` |
+| count of band tops, then each band top in metres, deepening (`band_tops_m`) | `u8`, then `f32` each |
+| material names: a count, then each name. The first is number 1 | `u8`, then texts |
+| form names, the same | `u8`, then texts |
+| for each block in order, for each of its pieces in order: length in the file, length inflated | `u32`, `u32` |
+
+The pieces lie in the section in that order with nothing between them. A piece starts at the
+section's start plus the file lengths of the pieces before it.
+
+**The surface piece**, for a block of N cells:
+
+| Array | Type |
+|---|---|
+| `elevation_m`: the column's top in metres over 0, the water's or ice's top where there is any | N × `i16` |
+| `water_depth_m`: water and ice on the solid ground, whole metres, 0 on bare ground | N × `u16` |
+
+- Solid elevation is `elevation_m` − `water_depth_m` (`Surface::solid_elevation_m`, `i32`).
+- The writer works out `water_depth_m` from the column's top water strata, rounded and held to
+  0 ..= 65,535. The strata hold the true depth.
+
+**A band piece**, for a block of N cells holding S strata in the band:
+
+| Array | Type | One for each | Not known |
+|---|---|---|---|
+| strata the cell has in this band | `u8` | cell | |
+| whether the cell has strata in a deeper band: cell *i* is bit *i* mod 8 of byte *i* / 8, from the lowest bit | ⌈N/8⌉ bytes | cell | |
+| material, a number into the file's material names | `u8` | stratum | 0 |
+| form, a number into the file's form names | `u8` | stratum | 0 |
+| traits | `u8` | stratum | each amount 0 |
+| thickness, metres | `f32` | stratum | NaN |
+| age, million years before the planet's present | `f32` | stratum | NaN |
+| setting, `Setting::number` | `u8` | stratum | 0 |
+| event, `Event::number` | `u8` | stratum | 0 |
+| event's age, million years before the planet's present | `f32` | stratum | NaN |
+| strain along its axis, `log_shortening_along` | `f32` | stratum | NaN |
+| strain across its axis, `log_shortening_across` | `f32` | stratum | NaN |
+| strain's axis | 3 × `f32` | stratum | 0, 0, 0 |
+| **band 0 only:** bend along its axis, `curvature_along_per_m`, 1/m | `f32` | cell | NaN |
+| bend across its axis, `curvature_across_per_m`, 1/m | `f32` | cell | NaN |
+| bend's axis | 3 × `f32` | cell | 0, 0, 0 |
+| `eroded_thickness_m`, metres | `f32` | cell | NaN |
+| `erosion_rate_m_per_my`, metres a million years | `f32` | cell | NaN |
+
+- Strata lie in cell order, each cell's from the top down.
+- A stratum is 37 bytes (`STRATUM_BYTES`). A column's state is 28 bytes (`COLUMN_STATE_BYTES`),
+  in band 0 only.
+- A strain is known exactly where its first amount is not NaN; a bend the same.
+- A column has at most 255 strata (`MAX_STRATA`), its bands together.
+
+**Strata.**
+
+- The column's top is `elevation_m`. A boundary lies at the elevation less the thicknesses above
+  it.
+- Water strata are the strata from the top whose form is `liquid`, `ice` or `snow`
+  (`Form::is_water`), before the first stratum of any other form. A sea laid by `cover_with_sea`
+  is `salt water` in the form `liquid`.
+- A last stratum whose depth is not known has thickness not known.
+- A loose or soil stratum's thickness is the cell's average.
+
+**Traits**, one byte, four amounts of 2 bits, each 0 to `Traits::MAX` (3):
+
+| Bits | Field |
+|---|---|
+| 0 to 1 | `stony` |
+| 2 to 3 | `carbon` |
+| 4 to 5 | `rust` |
+| 6 to 7 | `spare` |
+
+A trait the description does not record is 0 in every stratum, whatever was pushed and whatever
+the file's bytes hold. `spare` is stored and read as it is.
+
+**Strain** (`columns::Strain`). How far the stratum has been shortened or stretched in the plane of
+its layering since it was laid: the natural log of its length when laid over its length now, along
+its axis and across it. Over 0 shortened, under 0 stretched. The axis is the direction it was
+shortened most.
+
+**Bend** (`columns::Bend`). How the column's plate is bent under its loads: curvature along its
+axis and across it, per metre. Over 0 arched up, under 0 sagged down. The axis is the direction
+the bend is sharper in; the sharper bend's crest or trough runs across it.
+
+Both axes are of length one, lying in the ground, in the planet's own frame.
+
+**Wear** (`columns::ColumnState`). `eroded_thickness_m` is the rock taken off the top since the
+rock now at the top was last covered. `erosion_rate_m_per_my` is how fast the top is being taken
+off at the planet's present.
+
+**Names.** Materials and forms are stored by number into the file's own name lists.
+
+- A reader matches names to the crate's lists. A name the crate does not know reads as `None`
+  and keeps its name (`Column::material_name`, `Column::form_name`).
+- `GroundLayout::new` lists every material and form the crate knows, in crate order
+  (`NameTable::known`).
+- A setting or event number past the crate's list reads as `None`.
+
+**Refused on opening the ground** (`GroundReader::open`):
+
+| Refused | Error text |
+|---|---|
+| no section `ground` of kind 2 | `a planet without ground` |
+| `block_side` not a power of two up to 1,024 that divides the grid | `a block's side is not a power of two that divides its grid's` |
+| band tops not finite, not over 0, not deepening, or over 255 bands | `the bands do not deepen from the ground` |
+| a name list over 255, an empty name or a name twice | `more names in one planet than a byte numbers`, `a name that is empty or listed twice` |
+| piece lengths not one pair for every piece | `the ground's pieces are not those its blocks have` |
+| a surface piece not inflating to N × 4 bytes, or a band piece over what N cells of 255 strata fill | `a piece longer than its block's cells can fill` |
+| piece lengths not summing to the section's | `the ground's pieces are not as long as its section` |
+
+**Refused on reading a piece:**
+
+| Refused | Error text |
+|---|---|
+| a piece inflating to other than its stated length | `a piece does not inflate to what its planet says` |
+| a material or form numbered past the file's names | `a stratum is numbered past the names its planet lists` |
+| bytes left after a band's arrays | `a band holds more than its strata` |
+| a block or tile off its face (`InvalidInput`) | `a block off its face`, `a tile off its face` |
+| a band past the last (`InvalidInput`) | `a band the planet does not have` |
+| `Depth::DownToM(NaN)` (`InvalidInput`) | `a depth that is not a number` |
+
+A piece is given room for at most `MAX_INFLATION_RATIO` (1,032) times its deflated length before
+it is inflated.
+
+## A field
+
+One section of kind 1, deflated as one stream: each sample of the first layer in grid order, then
+the second layer, and so on, in the stored type.
+
+**The description:**
+
+| Part | Bytes |
+|---|---|
+| grid, `cells_per_side` | `u32` |
+| `layer_count` | `u32` |
+| `stored_type`: 1 `U8`, 2 `I16`, 3 `U16`, 4 `F32` | `u8` |
+| `scale` | `f64` |
+| `offset` | `f64` |
+| whether a stored number means no data: 0 no, else yes | `u8` |
+| `no_data`, 0 where there is none | `f64` |
+| `unit` | text |
+| `layer_names`: 0 `Plain`, 1 `Year`, 2 `Named` | `u8` |
+| for `Year`, `first_start_year_fraction`: the share of a year after the northern winter solstice the first layer begins | `f64` |
+| for `Named`, a count and each layer's name | `u16`, then texts |
+| `category_names`: a count and the name of each stored number from 1 up; 0 for a measure | `u16`, then texts |
+
+A sample's value is stored × `scale` + `offset`, or no data where the stored number equals
+`no_data`.
+
+**Refused:** an unknown stored type, an unknown `layer_names` code, `Named` names not as many as
+`layer_count`, a field whose bytes overflow `u64` or `usize`, bytes after the description, values
+not filling the grid in every layer.
+
+## The lists
+
+**Materials**, `material::Material`, the list in `format/src/material_list.rs`: 179. The rocks of
+Wikipedia's List of rock types as it stood on 2026-12-12, each under one name, with `rock salt`,
+`gypsum` and `peat`, and `salt water` and `fresh water`. Lower case with spaces: `granite`,
+`alkali feldspar granite`, `salt water`. Each has a `MaterialFamily`: `Plutonic`, `Volcanic`,
+`Clastic`, `ChemicalOrOrganic`, `Metamorphic`, `Water`.
+
+**Forms**, `material::Form`, 22, stored by name:
+
+| Group | Test | Forms |
+|---|---|---|
+| rock | | `solid` |
+| loose ground | `Form::is_loose` | `boulders`, `gravel`, `sand`, `silt`, `clay`, `mixed sizes` |
+| soil, twelve textures | `Form::is_soil` | `soil sand`, `loamy sand`, `sandy loam`, `loam`, `silt loam`, `soil silt`, `sandy clay loam`, `clay loam`, `silty clay loam`, `sandy clay`, `silty clay`, `soil clay` |
+| water | `Form::is_water` | `liquid`, `ice`, `snow` |
+
+**Settings**, `material::Setting`, stored by number: 1 `ridge`, 2 `craton`, 3 `arc`, 4 `rift`,
+5 `shallow sea`, 6 `shelf`, 7 `deep sea`, 8 `land`, 9 `wedge`.
+
+**Events**, `material::Event`, stored by number: 1 `nothing`, 2 `folded`, 3 `sheared`,
+4 `stretched`, 5 `sutured`, 6 `underthrust`. `nothing` is a known answer; 0 is not known.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| the directory, inflated | 64 MiB (`MAX_DIRECTORY_BYTES`, 1 << 26) |
+| a block's side | 1,024 cells (`MAX_BLOCK_SIDE`) |
+| strata in a column | 255 (`MAX_STRATA`) |
+| materials, and forms, in a file | 255 each |
+| bands | 255 |
+| a piece's length, in the file and inflated | `u32` each |
+| a text | 65,535 bytes |
+
+The directory bounds a planet's blocks (worked out, not measured):
+
+- The directory lists two `u32` a piece, so a ground has at most 8,388,608 pieces: about
+  2.79 million blocks of a surface and two bands.
+- With blocks of 64 a side, a face of 32,768 cells fits and one of 65,536 does not.
+- `PlanetWriter::begin_ground` refuses a layout over the limit before any block is written:
+  `more blocks than a directory can list`.
+
+## The crate
+
+Every item is reached through its module, `wildeplanet_format::<module>::<item>`. Nothing is
+re-exported at the crate root.
+
+| Module | Holds |
+|---|---|
+| `cube` | `Face`, `CubeGrid` |
+| `planet` | the container: `PlanetWriter`, `PlanetReader` |
+| `ground` | the ground section: layout, reading, writing |
+| `columns` | strata and columns in memory |
+| `material` | the lists |
+| `field` | the field section |
+| `planet_ground` | a whole planet's ground held at once |
+| `read_at` | `ReadAt`, what `GroundReader` reads from |
+
+### `cube`
+
+| Item | Gives |
+|---|---|
+| `Face::ALL`, `.index()`, `.normal()`, `.axes()`, `Face::from_direction(DVec3)` | the six faces, their order and directions |
+| `CubeGrid::new(cells_per_side)`, `.cells_per_side()`, `.sample_count()` | a grid |
+| `CubeGrid::power_of_two_side_for(radius_m, max_cell_width_m)` | the coarsest power of two grid whose cells are no wider |
+| `.max_cell_width_m(radius_m)` | the widest cell's width |
+| `.sample_index(face, row, column)` | the sample's place in grid order |
+| `.sample_direction(face, row, column)`, `.direction_at(face, u, v)` | a direction from the centre |
+| `.face_and_coordinates(dir)`, `.face_coordinates(face, dir)` | the face and `(u, v)` a direction falls at |
+| `.sample_containing(dir)` | the `(face, row, column)` of the cell a direction falls in |
+| `.cell_solid_angle(row, column)`, `.coordinate_angle_rad(coordinate)` | a cell's solid angle; a coordinate's angle from the face's middle |
+| `.wrapped_sample(face, row: i64, column: i64)` | the stored `(face, row, column)` at a place that may run off the face |
+
+### `planet`
+
+| Item | Does |
+|---|---|
+| `MAGIC`, `VERSION` | the file's first 8 bytes; 2 |
+| `read_version(impl Read)` | the version a file says |
+| `Header { name, seed, radius_m }` | what precedes the sections |
+| `SectionKind::{Field, Ground, Other(u8)}` | a section's kind |
+| `DirectoryEntry { name, kind, inflated_len, deflated_len }` | a section as listed |
+| `PlanetWriter::begin(to, &Header)` | starts a file |
+| `.write_field(&Field)`, or `.begin_field(&FieldDescription)`, `.write_field_bytes(&[u8])`, `.end_field()` | writes a field whole or in runs of bytes |
+| `.begin_ground(GroundLayout)` | opens the ground, giving a `GroundWriter` |
+| `.finish()` | writes the directory and tail, giving back the writer |
+| `PlanetReader::open(impl Read + Seek)` | reads the header and directory, no section |
+| `.header`, `.entries()`, `.entry(name)` | what it holds |
+| `.read_field(name)`, `.field_description(name)` | a field, or its description alone; `None` where there is no such field |
+
+A writer refuses a second section of one name, a section opened inside another, a field filled
+past or closed short of its length, and finishing with a section open. After a failed write it
+refuses every later call: `a planet whose writing failed`.
+
+### `ground`
+
+**Layout.**
+
+| Item | Gives |
+|---|---|
+| `SECTION_NAME`, `DEFAULT_BLOCK_SIDE`, `MAX_BLOCK_SIDE`, `DEFAULT_FIRST_BAND_DEPTH_M` | `"ground"`, 64, 1,024, 100.0 |
+| `GroundLayout { grid, block_side, band_tops_m, recorded_traits, names }` | how a ground is cut |
+| `GroundLayout::new(grid, recorded_traits)` | the default layout |
+| `.accepts(&Columns)` | whether columns number by its names and record its traits |
+| `.band_count()`, `.band_of(top_depth_m)`, `.band_count_above(depth_m)` | bands; the band a top falls in; the bands a depth reaches |
+| `.blocks_per_side()`, `.block_count()`, `.cells_per_block()` | counts |
+| `.blocks()`, `.block_cells(BlockId)` | blocks in file order; a block's cells' `(row, column)` on its face |
+| `.block_and_cell_index(face, row, column)` | a cell's block and its place in the block |
+| `.block_index(BlockId)` | a block's place in file order |
+| `BlockId { face, row, column }` | a block, by row and column among its face's blocks |
+
+**Reading.** `GroundReader` opens from any `ReadAt`, reads the description once and holds only
+where each piece lies. Every read is through `&self`, so threads read different blocks at once. It
+keeps no blocks.
+
+| Call | Gives | Inflates |
+|---|---|---|
+| `GroundReader::open(from)` | the reader | the directory |
+| `.header()`, `.layout()` | the header; the layout | nothing |
+| `.piece_sizes()` | `Vec<PieceSizes { deflated_bytes, inflated_bytes }>`: surfaces, then each band, over every block | nothing |
+| `.read_surface(BlockId)` | `Surface { elevation_m, water_depth_m }` | the surface |
+| `.is_empty_from_band(BlockId, band)` | whether the block has no strata in the band nor any deeper | nothing |
+| `.read_band(BlockId, band)` | `Band { columns, has_deeper_strata }` | that band |
+| `.read_block(BlockId, Depth)` | a `Patch` of the whole block | the surface and the bands the depth reaches, skipping empty ones |
+| `.read_tile(Tile, Depth, on_patch)` | the tile's cells as one `Patch` a block, in block order, to `on_patch` | the same, for each block |
+
+- `Tile { face, level, row, column }`: 2^`level` cells a side, its row and column counting tiles
+  of its own level. Level 0 is one cell.
+- `Depth::Surface`: no strata. `Depth::DownToM(m)`: the water and ice, and each stratum whose top
+  lies less than `m` under the solid ground; at 0 or less, the water and ice alone.
+  `Depth::Full`: every stratum.
+- `Patch { face, first_row, first_column, row_count, column_count, surface, columns }`:
+  `columns` is `None` at `Depth::Surface`.
+- A band of no bytes reads as every cell with no strata and nothing deeper.
+
+**Writing.**
+
+| Call | Does |
+|---|---|
+| `PlanetWriter::begin_ground(layout)` | opens the ground |
+| `Block::new(&layout)`, `.clear()` | a block of no cells; empties it, keeping its room |
+| `Block::push(elevation_m: i16, ColumnState, &[Stratum])` | adds the next cell |
+| `Block::push_column(elevation_m: i16, Column)` | adds the next cell from a column held already |
+| `Block::deflate()` | the block's pieces deflated, a `DeflatedBlock`; runs on any thread |
+| `GroundWriter::write_block(&DeflatedBlock)` | writes the next block in `GroundLayout::blocks` order |
+| `GroundWriter::write_every_block(fill_block)` | calls `fill_block(BlockId, &mut Block)` for every block, filling and deflating across threads a batch at a time, and writes them in order |
+| `GroundWriter::layout()`, `GroundWriter::finish()` | the layout; closes the ground |
+
+| Refused | Error text |
+|---|---|
+| a cell past the block's | `more cells than a block holds` |
+| a column numbered by other names or recording other traits | `a column numbered by other names or recording other traits than its planet's` |
+| deflating a block short of its cells | `a block short of its cells` |
+| a block gathered for another layout | `a block of another layout` |
+| a block past the last | `more blocks than the planet has` |
+| `write_every_block` after a block was written | `every block asked for of a ground with blocks written` |
+| `finish` short of the blocks | `the ground is short of its blocks` |
+| a piece over `u32::MAX` bytes | `a block's piece too long to store` |
+
+### `columns`
+
+| Item | Is |
+|---|---|
+| `MAX_STRATA` | 255 |
+| `Stratum { material, form, traits, thickness_m, age_my, setting, event, event_age_my, strain }` | one stratum; each unknown is `None` |
+| `ColumnState { bend, eroded_thickness_m, erosion_rate_m_per_my }` | what a column holds beside its strata |
+| `Strain { log_shortening_along, log_shortening_across, axis }`, `Bend { curvature_along_per_m, curvature_across_per_m, axis }` | as above |
+| `Traits { stony, carbon, rust, spare }`, `Traits::MAX`, `Traits::from_byte(u8)` | a stratum's traits |
+| `RecordedTraits { stony, carbon, rust }` | which traits a file records |
+| `NameTable::new(materials, forms)`, `NameTable::known()` | a file's names; every name the crate knows |
+| `NameTable::materials()`, `.forms()`, `.material_name(u8)`, `.form_name(u8)`, `.is_water_form(u8)` | names by stored number |
+| `Columns` | columns as stored: counts, then each stratum value as an array |
+| `Column` | one column of a `Columns` |
+
+`Columns`:
+
+| Call | Gives |
+|---|---|
+| `Columns::new(Arc<NameTable>, RecordedTraits)`, `.clear()`, `.reserve(columns, strata)` | |
+| `.push(ColumnState, &[Stratum])` | adds a column |
+| `.len()`, `.is_empty()`, `.strata_len()`, `.names()`, `.recorded_traits()` | |
+| `.column(index)`, `.iter()` | a `Column`; every column |
+| `.starts()` | where each column's strata begin, and one more for the end, `&[u32]` |
+| `.materials()`, `.forms()`, `.traits()`, `.settings()`, `.events()` | stored numbers, `&[u8]` |
+| `.thicknesses_m()`, `.ages_my()`, `.event_ages_my()`, `.log_shortenings_along()`, `.log_shortenings_across()` | per stratum, `&[f32]` |
+| `.strain_axes()` | per stratum, `&[[f32; 3]]` |
+| `.curvatures_along_per_m()`, `.curvatures_across_per_m()`, `.eroded_thicknesses_m()`, `.erosion_rates_m_per_my()` | per column, `&[f32]` |
+| `.bend_axes()` | per column, `&[[f32; 3]]` |
+
+`push` refuses over 255 strata (`more strata than a column holds`), a material or form the names
+do not list (`a material the planet does not name`, `a form the planet does not name`) and a
+thickness under 0 (`a stratum of thickness under nought`).
+
+`Column`: `.len()`, `.is_empty()`, `.strata_range()`, `.state()`, `.stratum(index_from_top)`,
+`.strata()`, `.material_name(index_from_top)`, `.form_name(index_from_top)`,
+`.water_strata_count()`, `.water_depth_m()`. `.stratum` and the name calls panic for an index
+past the column's strata.
+
+### `material`
+
+| Item | Gives |
+|---|---|
+| `Material::ALL`, `Material::<NAME>` constants, `.name()`, `.family()`, `Material::from_name` | the materials |
+| `MaterialFamily` | a material's family |
+| `Form::ALL`, `.name()`, `Form::from_name`, `.is_soil()`, `.is_loose()`, `.is_water()` | the forms |
+| `Setting`, `Event`: `ALL`, `.name()`, `from_name`, `.number()`, `from_number(u8)` | stored by number from 1; `from_number` gives `None` for 0 and past the last |
+
+### `field`
+
+| Item | Gives |
+|---|---|
+| `StoredType::{U8, I16, U16, F32}`, `.size_bytes()` | the stored type |
+| `LayerNames::{Plain, Year { first_start_year_fraction }, Named(Vec<String>)}` | what the layers are |
+| `FieldDescription { name, grid, layer_count, stored_type, scale, offset, no_data, unit, layer_names, category_names }` | the description |
+| `FieldDescription::plain(name, grid, stored_type)`, `.value_count()` | one layer, scale 1, offset 0; how many stored numbers |
+| `Values::{U8, I16, U16, F32}`, `.stored_type()`, `.len()`, `.is_empty()`, `.raw_value(index)` | stored numbers, layer after layer |
+| `Field::new(description, values)`, `.description()`, `.values()`, `.value(layer, sample)` | a field; a value, `None` for no data, panicking past its layers or samples |
+
+### `planet_ground`
+
+`PlanetGround` holds every cell's elevation and column in grid order.
+
+| Item | Does |
+|---|---|
+| `PlanetGround::new(header, layout, elevation_m, columns)` | refuses arrays not one a cell, or columns the layout does not accept |
+| `PlanetGround::from_solid_elevations(header, grid, recorded_traits, &[i16], column_under)` | default layout; covers ground under 0 with sea |
+| `.with_layout(layout)` | the same ground cut another way |
+| `.write(impl Write)` | a file of the ground alone |
+| `PlanetGround::read(impl Read + Seek)`, `PlanetGround::read_at(impl ReadAt)` | the whole ground |
+| `.header`, `.grid()`, `.layout()`, `.columns()` | |
+| `.elevation_m(sample)` | the column's top, `i16` |
+| `.solid_elevation_m(sample)` | the top less the column's water strata, `f32` |
+| `is_under_sea(solid_elevation_m: i16)` | whether solid ground lies under 0 |
+| `cover_with_sea(solid_elevation_m: i16, &mut Vec<Stratum>)` | puts `salt water`, `liquid`, from the ground up to 0 on top of a column under 0; gives the column's top |
+
+### `read_at`
+
+| Item | Is |
+|---|---|
+| `ReadAt` | `read_exact_at(&self, &mut [u8], offset: u64)`, `len(&self)` |
+| implemented for | `File`, `[u8]`, `Vec<u8>`, `&R`, `Arc<R>` |
+| `LockedSeekReader::new(impl Read + Seek)` | a `ReadAt` over a seeking reader, one thread at a time behind a lock |
+
+## Examples
+
+**`block_sizes`** rewrites a planet in memory with each block side and prints, for each, the bytes
+of its surfaces and two bands, the file's bytes, and the time to read a block to the surface, the
+first band and full depth.
+
+`block_sizes <planet.wp> [--first-band-depth-m <m>] [--sides <n,n,...>]`
+
+| Flag | Default |
+|---|---|
+| `--first-band-depth-m <m>` | `DEFAULT_FIRST_BAND_DEPTH_M` |
+| `--sides <n,n,...>` | each power of two from 8 up to the face's side or `MAX_BLOCK_SIDE`, whichever is less, that divides the face's side |

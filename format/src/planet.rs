@@ -117,6 +117,17 @@ pub struct DirectoryEntry {
     description: Vec<u8>,
 }
 
+impl DirectoryEntry {
+    /// Where the section starts in the file.
+    pub(crate) fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub(crate) fn description(&self) -> &[u8] {
+        &self.description
+    }
+}
+
 /// A writer that counts what passes through it.
 struct CountingWriter<W: Write> {
     inner: W,
@@ -141,6 +152,10 @@ enum WriterState<W: Write> {
         body: ParallelDeflater<CountingWriter<W>>,
         entry: DirectoryEntry,
         bytes_wanted: u64,
+    },
+    InPieces {
+        to: CountingWriter<W>,
+        entry: DirectoryEntry,
     },
     /// A write failed partway, and the file is not to be trusted.
     Failed,
@@ -209,6 +224,30 @@ impl<W: Write> PlanetWriter<W> {
         description: Vec<u8>,
         inflated_len: u64,
     ) -> io::Result<()> {
+        self.open_section(name, kind, description, inflated_len, |to, entry| {
+            WriterState::InSection {
+                body: ParallelDeflater::new(to),
+                entry,
+                bytes_wanted: inflated_len,
+            }
+        })
+    }
+
+    /// Opens a section made of pieces each deflated on its own, refusing a name already written.
+    pub(crate) fn begin_pieces(&mut self, name: &str, kind: SectionKind) -> io::Result<()> {
+        self.open_section(name, kind, Vec::new(), 0, |to, entry| {
+            WriterState::InPieces { to, entry }
+        })
+    }
+
+    fn open_section(
+        &mut self,
+        name: &str,
+        kind: SectionKind,
+        description: Vec<u8>,
+        inflated_len: u64,
+        opened: impl FnOnce(CountingWriter<W>, DirectoryEntry) -> WriterState<W>,
+    ) -> io::Result<()> {
         if self.entries.iter().any(|entry| entry.name == name) {
             return Err(malformed("a second section of one name"));
         }
@@ -222,18 +261,48 @@ impl<W: Write> PlanetWriter<W> {
                     offset: to.written,
                     description,
                 };
-                self.state = WriterState::InSection {
-                    body: ParallelDeflater::new(to),
-                    entry,
-                    bytes_wanted: inflated_len,
-                };
+                self.state = opened(to, entry);
                 Ok(())
             }
-            state @ WriterState::InSection { .. } => {
+            state @ (WriterState::InSection { .. } | WriterState::InPieces { .. }) => {
                 self.state = state;
                 Err(malformed("a section opened inside another"))
             }
             WriterState::Failed => Err(malformed(WRITING_FAILED)),
+        }
+    }
+
+    /// The next piece of the section of pieces under way, already deflated, and how many bytes
+    /// it inflates to.
+    pub(crate) fn write_piece(&mut self, deflated: &[u8], inflated_len: u64) -> io::Result<()> {
+        let (to, entry) = match &mut self.state {
+            WriterState::InPieces { to, entry } => (to, entry),
+            WriterState::Failed => return Err(malformed(WRITING_FAILED)),
+            _ => return Err(malformed("no section of pieces is under way")),
+        };
+        entry.inflated_len += inflated_len;
+        let written = to.write_all(deflated);
+        if written.is_err() {
+            self.state = WriterState::Failed;
+        }
+        written
+    }
+
+    /// Closes the section of pieces under way with what a reader needs to find and read them.
+    pub(crate) fn end_pieces(&mut self, description: Vec<u8>) -> io::Result<()> {
+        match std::mem::replace(&mut self.state, WriterState::Failed) {
+            WriterState::InPieces { to, mut entry } => {
+                entry.deflated_len = to.written - entry.offset;
+                entry.description = description;
+                self.entries.push(entry);
+                self.state = WriterState::BetweenSections(to);
+                Ok(())
+            }
+            WriterState::Failed => Err(malformed(WRITING_FAILED)),
+            state => {
+                self.state = state;
+                Err(malformed("no section of pieces is under way"))
+            }
         }
     }
 
@@ -278,7 +347,7 @@ impl<W: Write> PlanetWriter<W> {
                     "a section closed short of what it said it would hold",
                 ))
             }
-            state @ WriterState::BetweenSections(_) => {
+            state @ (WriterState::BetweenSections(_) | WriterState::InPieces { .. }) => {
                 self.state = state;
                 Err(malformed("no section is under way"))
             }
@@ -724,7 +793,21 @@ pub(crate) mod tests {
             .finish()
             .unwrap()
             .len();
+        let mut writer =
+            PlanetWriter::begin(FailingWriter { room: opening_len }, &header()).unwrap();
+        writer.begin_pieces("ground", SectionKind::Ground).unwrap();
+        assert_eq!(
+            writer
+                .write_piece(&[0; 4096], 0)
+                .err()
+                .map(|error| error.kind()),
+            Some(io::ErrorKind::StorageFull)
+        );
         let failed = |result: io::Result<()>| result.unwrap_err().to_string();
+        assert_eq!(failed(writer.write_piece(&[0], 0)), WRITING_FAILED);
+        assert_eq!(failed(writer.end_pieces(Vec::new())), WRITING_FAILED);
+        assert_eq!(failed(writer.finish().map(|_| ())), WRITING_FAILED);
+
         let description = elevation().description().clone();
         let mut writer =
             PlanetWriter::begin(FailingWriter { room: opening_len }, &header()).unwrap();
@@ -739,7 +822,6 @@ pub(crate) mod tests {
         assert_eq!(failed(writer.write_field_bytes(&[0])), WRITING_FAILED);
         assert_eq!(failed(writer.end_field()), WRITING_FAILED);
         assert_eq!(failed(writer.begin_field(&description)), WRITING_FAILED);
-        assert_eq!(failed(writer.finish().map(|_| ())), WRITING_FAILED);
     }
 
     #[test]

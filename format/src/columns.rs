@@ -12,11 +12,21 @@ use std::io;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::bytes::malformed;
+use crate::bytes::{ByteReader, decode_numbers, encode_text, malformed};
 use crate::material::{Event, Form, Material, Setting};
 
 /// The most strata one column holds, what a byte counts.
 pub const MAX_STRATA: usize = u8::MAX as usize;
+
+const AXIS_BYTES: usize = size_of::<[f32; 3]>();
+
+/// The bytes a stratum takes stored: its material, form, traits, setting and event a byte each,
+/// its thickness, age, event age and two strains an `f32` each, and its strain's axis.
+pub(crate) const STRATUM_BYTES: usize = 5 * size_of::<u8>() + 5 * size_of::<f32>() + AXIS_BYTES;
+
+/// The bytes a column's own state takes stored: its two curvatures, how much is eroded and how
+/// fast an `f32` each, and its bend's axis.
+pub(crate) const COLUMN_STATE_BYTES: usize = 4 * size_of::<f32>() + AXIS_BYTES;
 
 /// The bits a trait takes in a stored byte.
 const TRAIT_BITS: u32 = 2;
@@ -70,6 +80,24 @@ pub struct RecordedTraits {
 }
 
 impl RecordedTraits {
+    const STONY_BIT: u8 = 1;
+    const CARBON_BIT: u8 = 2;
+    const RUST_BIT: u8 = 4;
+
+    pub(crate) fn to_byte(self) -> u8 {
+        u8::from(self.stony) * Self::STONY_BIT
+            | u8::from(self.carbon) * Self::CARBON_BIT
+            | u8::from(self.rust) * Self::RUST_BIT
+    }
+
+    pub(crate) fn from_byte(byte: u8) -> RecordedTraits {
+        RecordedTraits {
+            stony: byte & Self::STONY_BIT != 0,
+            carbon: byte & Self::CARBON_BIT != 0,
+            rust: byte & Self::RUST_BIT != 0,
+        }
+    }
+
     /// The bits of a stored traits byte that hold a recorded trait or the spare amount.
     fn stored_bits(self) -> u8 {
         let all = Traits {
@@ -250,6 +278,23 @@ impl NameTable {
             .filter(|&number| number != 0)
             .ok_or_else(|| malformed("a form the planet does not name"))
     }
+
+    pub(crate) fn encode(&self, into: &mut Vec<u8>) -> io::Result<()> {
+        for names in [&self.materials, &self.forms] {
+            into.push(names.len() as u8);
+            names.iter().try_for_each(|name| encode_text(into, name))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn decode(from: &mut ByteReader<'_>) -> io::Result<NameTable> {
+        let mut texts = || {
+            (0..from.u8()?)
+                .map(|_| from.text())
+                .collect::<io::Result<Vec<_>>>()
+        };
+        NameTable::new(texts()?, texts()?)
+    }
 }
 
 /// Columns one after another, each its strata from the top down and its own state.
@@ -283,6 +328,36 @@ fn none_if_nan(value: f32) -> Option<f32> {
 
 fn nan_if_none(value: Option<f32>) -> f32 {
     value.unwrap_or(f32::NAN)
+}
+
+fn encode_floats(into: &mut Vec<u8>, values: &[f32]) {
+    into.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+}
+
+fn encode_axes(into: &mut Vec<u8>, axes: &[[f32; 3]]) {
+    into.extend(axes.iter().flatten().flat_map(|value| value.to_le_bytes()));
+}
+
+fn decode_floats(from: &mut ByteReader<'_>, count: usize) -> io::Result<Vec<f32>> {
+    let len = count
+        .checked_mul(size_of::<f32>())
+        .ok_or_else(|| malformed("cut short"))?;
+    Ok(decode_numbers(from.bytes(len)?, f32::from_le_bytes))
+}
+
+fn decode_axes(from: &mut ByteReader<'_>, count: usize) -> io::Result<Vec<[f32; 3]>> {
+    let len = count
+        .checked_mul(AXIS_BYTES)
+        .ok_or_else(|| malformed("cut short"))?;
+    let (axes, _) = from.bytes(len)?.as_chunks::<AXIS_BYTES>();
+    Ok(axes
+        .iter()
+        .map(|axis| {
+            decode_numbers(axis, f32::from_le_bytes)
+                .try_into()
+                .expect("an axis of three numbers")
+        })
+        .collect())
 }
 
 impl Columns {
@@ -405,6 +480,38 @@ impl Columns {
                 .push(stratum.strain.map_or([0.0; 3], |strain| strain.axis));
         }
         self.end_column(state)
+    }
+
+    /// Adds strata to the column under way, as another's columns store them. Both must number
+    /// by the same names and record the same traits.
+    pub(crate) fn extend_strata(&mut self, from: &Columns, strata: Range<usize>) {
+        debug_assert!(
+            Arc::ptr_eq(&self.names, &from.names) || self.names == from.names,
+            "strata joined across unlike names"
+        );
+        debug_assert!(
+            self.recorded_traits == from.recorded_traits,
+            "strata joined across unlike recorded traits"
+        );
+        self.materials
+            .extend_from_slice(&from.materials[strata.clone()]);
+        self.forms.extend_from_slice(&from.forms[strata.clone()]);
+        self.traits.extend_from_slice(&from.traits[strata.clone()]);
+        self.thicknesses_m
+            .extend_from_slice(&from.thicknesses_m[strata.clone()]);
+        self.ages_my
+            .extend_from_slice(&from.ages_my[strata.clone()]);
+        self.settings
+            .extend_from_slice(&from.settings[strata.clone()]);
+        self.events.extend_from_slice(&from.events[strata.clone()]);
+        self.event_ages_my
+            .extend_from_slice(&from.event_ages_my[strata.clone()]);
+        self.log_shortenings_along
+            .extend_from_slice(&from.log_shortenings_along[strata.clone()]);
+        self.log_shortenings_across
+            .extend_from_slice(&from.log_shortenings_across[strata.clone()]);
+        self.strain_axes
+            .extend_from_slice(&from.strain_axes[strata]);
     }
 
     /// Ends the column under way with its own state, refusing more strata than a column or
@@ -556,6 +663,130 @@ impl Columns {
     pub fn erosion_rates_m_per_my(&self) -> &[f32] {
         &self.erosion_rates_m_per_my
     }
+
+    /// The bytes [`Columns::encode`] appends.
+    pub(crate) fn encoded_len(&self, with_column_state: bool) -> usize {
+        self.strata_len() * STRATUM_BYTES
+            + if with_column_state {
+                self.len() * COLUMN_STATE_BYTES
+            } else {
+                0
+            }
+    }
+
+    /// How many strata each column has.
+    pub(crate) fn strata_counts(&self) -> impl Iterator<Item = u8> {
+        self.starts.windows(2).map(|pair| (pair[1] - pair[0]) as u8)
+    }
+
+    /// Appends every stratum's values as arrays side by side, then, where asked, every column's
+    /// own state.
+    pub(crate) fn encode(&self, into: &mut Vec<u8>, with_column_state: bool) {
+        into.reserve(self.encoded_len(with_column_state));
+        into.extend_from_slice(&self.materials);
+        into.extend_from_slice(&self.forms);
+        into.extend_from_slice(&self.traits);
+        encode_floats(into, &self.thicknesses_m);
+        encode_floats(into, &self.ages_my);
+        into.extend_from_slice(&self.settings);
+        into.extend_from_slice(&self.events);
+        encode_floats(into, &self.event_ages_my);
+        encode_floats(into, &self.log_shortenings_along);
+        encode_floats(into, &self.log_shortenings_across);
+        encode_axes(into, &self.strain_axes);
+        if with_column_state {
+            encode_floats(into, &self.curvatures_along_per_m);
+            encode_floats(into, &self.curvatures_across_per_m);
+            encode_axes(into, &self.bend_axes);
+            encode_floats(into, &self.eroded_thicknesses_m);
+            encode_floats(into, &self.erosion_rates_m_per_my);
+        }
+    }
+
+    /// The columns these counts and the bytes [`Columns::encode`] wrote hold, refusing a stratum
+    /// numbered past the names and bytes cut short. Columns stored without their own state have
+    /// none known.
+    pub(crate) fn decode(
+        names: Arc<NameTable>,
+        recorded_traits: RecordedTraits,
+        strata_counts: &[u8],
+        with_column_state: bool,
+        from: &mut ByteReader<'_>,
+    ) -> io::Result<Columns> {
+        let mut starts = Vec::with_capacity(strata_counts.len() + 1);
+        let mut end = 0u32;
+        starts.push(end);
+        for &count in strata_counts {
+            end = end
+                .checked_add(u32::from(count))
+                .ok_or_else(|| malformed("more strata than columns held together count"))?;
+            starts.push(end);
+        }
+        let (strata, columns) = (end as usize, strata_counts.len());
+        let materials = from.bytes(strata)?.to_vec();
+        let forms = from.bytes(strata)?.to_vec();
+        let stored_bits = recorded_traits.stored_bits();
+        let traits = from
+            .bytes(strata)?
+            .iter()
+            .map(|byte| byte & stored_bits)
+            .collect();
+        let thicknesses_m = decode_floats(from, strata)?;
+        let ages_my = decode_floats(from, strata)?;
+        let settings = from.bytes(strata)?.to_vec();
+        let events = from.bytes(strata)?.to_vec();
+        let event_ages_my = decode_floats(from, strata)?;
+        let log_shortenings_along = decode_floats(from, strata)?;
+        let log_shortenings_across = decode_floats(from, strata)?;
+        let strain_axes = decode_axes(from, strata)?;
+        let state = |from: &mut ByteReader<'_>| {
+            if with_column_state {
+                decode_floats(from, columns)
+            } else {
+                Ok(vec![f32::NAN; columns])
+            }
+        };
+        let curvatures_along_per_m = state(from)?;
+        let curvatures_across_per_m = state(from)?;
+        let bend_axes = if with_column_state {
+            decode_axes(from, columns)?
+        } else {
+            vec![[0.0; 3]; columns]
+        };
+        let eroded_thicknesses_m = state(from)?;
+        let erosion_rates_m_per_my = state(from)?;
+        let numbered_past = |numbers: &[u8], names: &[String]| {
+            numbers
+                .iter()
+                .any(|&number| usize::from(number) > names.len())
+        };
+        if numbered_past(&materials, names.materials()) || numbered_past(&forms, names.forms()) {
+            return Err(malformed(
+                "a stratum is numbered past the names its planet lists",
+            ));
+        }
+        Ok(Columns {
+            recorded_traits,
+            names,
+            starts,
+            materials,
+            forms,
+            traits,
+            thicknesses_m,
+            ages_my,
+            settings,
+            events,
+            event_ages_my,
+            log_shortenings_along,
+            log_shortenings_across,
+            strain_axes,
+            curvatures_along_per_m,
+            curvatures_across_per_m,
+            bend_axes,
+            eroded_thicknesses_m,
+            erosion_rates_m_per_my,
+        })
+    }
 }
 
 /// Columns are the same where they say the same of every column by name, whatever numbers
@@ -692,6 +923,11 @@ impl<'a> Column<'a> {
             .filter(|thickness_m| !thickness_m.is_nan())
             .sum()
     }
+
+    /// The columns this is one of.
+    pub(crate) fn owner(&self) -> &'a Columns {
+        self.columns
+    }
 }
 
 #[cfg(test)]
@@ -803,16 +1039,46 @@ pub(crate) mod tests {
         columns
     }
 
+    fn encode_then_decode(columns: &Columns, with_column_state: bool) -> io::Result<Columns> {
+        let mut bytes = Vec::new();
+        columns.encode(&mut bytes, with_column_state);
+        assert_eq!(bytes.len(), columns.encoded_len(with_column_state));
+        let mut rest = ByteReader(&bytes);
+        let strata_counts: Vec<u8> = columns.strata_counts().collect();
+        let decoded = Columns::decode(
+            Arc::clone(columns.names()),
+            columns.recorded_traits,
+            &strata_counts,
+            with_column_state,
+            &mut rest,
+        )?;
+        assert!(rest.is_empty());
+        Ok(decoded)
+    }
+
     #[test]
-    fn columns_of_unlike_lengths_read_as_pushed() {
+    fn columns_of_unlike_lengths_decode_the_same_as_encoded() {
         let columns = columns_of_unlike_lengths();
-        assert_eq!(columns.column(0).len(), 0);
-        assert_eq!(columns.column(3).len(), MAX_STRATA);
+        let decoded = encode_then_decode(&columns, true).unwrap();
+        assert_eq!(decoded, columns);
+        assert_eq!(decoded.column(0).len(), 0);
+        assert_eq!(decoded.column(3).len(), MAX_STRATA);
         assert_eq!(
-            columns.column(2).strata().collect::<Vec<_>>(),
+            decoded.column(2).strata().collect::<Vec<_>>(),
             [sea(), soil(), folded_limestone(), basement()]
         );
-        assert_eq!(columns.column(1).state(), bent());
+        assert_eq!(decoded.column(1).state(), bent());
+    }
+
+    #[test]
+    fn columns_encoded_without_their_state_keep_their_strata_and_know_no_state() {
+        let columns = columns_of_unlike_lengths();
+        let decoded = encode_then_decode(&columns, false).unwrap();
+        assert_eq!(
+            decoded.column(2).strata().collect::<Vec<_>>(),
+            [sea(), soil(), folded_limestone(), basement()]
+        );
+        assert_eq!(decoded.column(1).state(), ColumnState::default());
     }
 
     #[test]
@@ -842,9 +1108,47 @@ pub(crate) mod tests {
         columns
             .push(ColumnState::default(), &[Stratum::default()])
             .unwrap();
-        assert_eq!(columns.column(0).stratum(0), Stratum::default());
-        assert_eq!(columns.column(0).state(), ColumnState::default());
-        assert_eq!(columns.column(0).material_name(0), None);
+        let decoded = encode_then_decode(&columns, true).unwrap();
+        assert_eq!(decoded.column(0).stratum(0), Stratum::default());
+        assert_eq!(decoded.column(0).state(), ColumnState::default());
+        assert_eq!(decoded.column(0).material_name(0), None);
+    }
+
+    /// One stratum's bytes as a file stores them, of a material, a form and a traits byte and
+    /// nothing else known.
+    fn stratum_bytes(material: u8, form: u8, traits: u8) -> Vec<u8> {
+        let mut bytes = vec![material, form, traits];
+        encode_floats(&mut bytes, &[f32::NAN; 2]);
+        bytes.extend([0, 0]);
+        encode_floats(&mut bytes, &[f32::NAN; 6]);
+        assert_eq!(bytes.len(), STRATUM_BYTES);
+        bytes
+    }
+
+    #[test]
+    fn a_material_the_reader_does_not_know_reads_as_none_and_keeps_its_name() {
+        let ours = NameTable::known();
+        let theirs = Arc::new(
+            NameTable::new(vec!["unobtainium".to_owned()], ours.forms().to_vec()).unwrap(),
+        );
+        let solid = theirs
+            .forms()
+            .iter()
+            .position(|form| form == "solid")
+            .unwrap() as u8
+            + 1;
+        let bytes = stratum_bytes(1, solid, 0);
+        let decoded = Columns::decode(
+            theirs,
+            RecordedTraits::default(),
+            &[1],
+            false,
+            &mut ByteReader(&bytes),
+        )
+        .unwrap();
+        assert_eq!(decoded.column(0).stratum(0).material, None);
+        assert_eq!(decoded.column(0).material_name(0), Some("unobtainium"));
+        assert_eq!(decoded.column(0).stratum(0).form, Some(Form::Solid));
     }
 
     #[test]
@@ -887,7 +1191,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_trait_not_recorded_reads_nought_whatever_was_pushed() {
+    fn a_trait_not_recorded_reads_nought_whether_pushed_or_in_the_files_bytes() {
         let rusted = Traits {
             stony: 1,
             carbon: 3,
@@ -906,7 +1210,36 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(columns.column(0).stratum(0).traits, without_rust);
-        assert_eq!(Traits::from_byte(columns.traits()[0]), without_rust);
+
+        let bytes = stratum_bytes(0, 0, rusted.to_byte());
+        let decoded = Columns::decode(
+            names(),
+            recorded_traits(),
+            &[1],
+            false,
+            &mut ByteReader(&bytes),
+        )
+        .unwrap();
+        assert_eq!(decoded.column(0).stratum(0).traits, without_rust);
+        assert_eq!(Traits::from_byte(decoded.traits()[0]), without_rust);
+        let all_recorded = RecordedTraits {
+            rust: true,
+            ..recorded_traits()
+        };
+        let decoded =
+            Columns::decode(names(), all_recorded, &[1], false, &mut ByteReader(&bytes)).unwrap();
+        assert_eq!(decoded.column(0).stratum(0).traits, rusted);
+    }
+
+    #[test]
+    fn the_recorded_traits_decode_as_encoded() {
+        for byte in 0..8 {
+            assert_eq!(RecordedTraits::from_byte(byte).to_byte(), byte);
+        }
+        assert_eq!(
+            RecordedTraits::from_byte(recorded_traits().to_byte()),
+            recorded_traits()
+        );
     }
 
     #[test]
@@ -974,5 +1307,27 @@ pub(crate) mod tests {
     fn more_strata_than_a_column_holds_are_refused() {
         let mut columns = Columns::new(names(), RecordedTraits::default());
         assert_refused(columns.push(ColumnState::default(), &vec![basement(); MAX_STRATA + 1]));
+    }
+
+    #[test]
+    fn bytes_cut_short_and_a_stratum_numbered_past_its_names_are_refused() {
+        let columns = columns_of_unlike_lengths();
+        let mut bytes = Vec::new();
+        columns.encode(&mut bytes, true);
+        let strata_counts: Vec<u8> = columns.strata_counts().collect();
+        let decode = |bytes: &[u8]| {
+            Columns::decode(
+                names(),
+                recorded_traits(),
+                &strata_counts,
+                true,
+                &mut ByteReader(bytes),
+            )
+        };
+        assert_eq!(decode(&bytes).unwrap(), columns);
+        assert_refused(decode(&bytes[..bytes.len() - 1]));
+        let mut unnamed = bytes;
+        unnamed[0] = u8::MAX;
+        assert_refused(decode(&unnamed));
     }
 }
