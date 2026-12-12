@@ -1,7 +1,8 @@
 //! Writes the test planet (`wildeplanet_format::test_planet`) as a `.wp` file: noisy ground over
-//! a sea at nought and the same strata under every sample, less the soil under the sea. It is written a block at a time, so
-//! a grid fits in memory however wide, up to the blocks a file's directory lists
-//! (`GroundLayout::new` says how many).
+//! a sea at nought, the same strata under every sample, less the soil under the sea, and a
+//! biome and a root depth for the land. It is written a block at a time, so a grid fits in
+//! memory however wide, up to the blocks a file's directory lists (`GroundLayout::new` says
+//! how many).
 //!
 //! `--name <name>` the planet's name and its file's, `test` unless said.
 //! `--seed <n>` what the ground's noise reads, 1 unless said.

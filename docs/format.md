@@ -295,6 +295,10 @@ matches a stored number by the name the file lists for it (`biome::biomes_by_num
 by this crate's order, so the list may grow or be reordered. A name the reader does not know is
 not known.
 
+**Root depth** lies on any grid, as biome does. It is counted down from the solid ground, as a
+column's strata are, so a reader sets it against the strata's tops. How strongly roots hold is
+not in the file: a reader says it from the biome.
+
 **Climate** lies on a grid of its own, coarser than the ground's. The twelve layers are equal
 parts of the year, the first beginning `first_start_year_fraction` of a year after the northern
 winter solstice. Rain is a rate, so a reader multiplies by its own part's seconds.
@@ -650,14 +654,17 @@ one start of the year`).
 ### `test_planet`
 
 A planet for testing readers: noise over a sea at 0, the same strata under every cell but the
-soil, which only land has.
+soil, which only land has, and a `biome` and a `root depth` field on the ground's grid, read off
+the land's height and modelling nothing. It writes no climate.
 
 | Item | Does |
 |---|---|
 | `strata(under_sea: bool)` | the strata below, from the top down |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
-| `planet(name, seed, radius_m, grid)` | the whole planet as a `PlanetGround` |
-| `write(name, seed, radius_m, grid, to)` | the same file byte for byte, a block at a time, never holding the planet |
+| `biome(solid_elevation_m)` | `None` under the sea; on land each of `Biome::ALL` in turn, 100 m of height each, and round again |
+| `root_depth_m(solid_elevation_m)` | `None` under the sea; on land 0.1 m deeper each 50 m of height, from 0 again after 2.9 m |
+| `planet(name, seed, radius_m, grid)` | the planet's ground as a `PlanetGround` |
+| `write(name, seed, radius_m, grid, to)` | a file of that ground, then `biome`, then `root depth`, a block at a time, never holding the planet |
 
 Recorded traits: `stony` and `carbon`. No bend, wear or strain.
 
@@ -673,8 +680,8 @@ The soil's traits are `stony` 1 and `carbon` 2. Ground under 0 gets `salt water`
 
 ## Examples
 
-**`test_planet`** writes the test planet and prints its size, write time, each section and each
-piece's bytes.
+**`test_planet`** writes the test planet and prints its size, write time, each section's bytes
+and the ground's bytes by surface and band.
 
 `cargo run --release -p wildeplanet-format --example test_planet -- --name test --seed 1 --radius-m 166886 --cells 128 --out .tmp/planets`
 
@@ -717,10 +724,19 @@ to full depth.
 
 ### Test planet files
 
-Measured 2026-12-12 on 32 threads with `test_planet`, seed 1, default layout.
+Measured 2026-12-12 on 32 threads with `test_planet`, seed 1, radius 166,886 m, default layout.
 
-| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes |
-|---|---|---|---|---|---|
-| 128 | 352,218 | under 0.1 | 165,283 | 172,441 | 13,080 |
-| 8,192 | 322,024,680 | 12.6 | 118,396,275 | 149,673,362 | 53,575,680 |
-| 16,384 | 973,806,157 | 50.4 | 286,622,707 | 471,469,201 | 214,302,720 |
+| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `biome`, bytes | `root depth`, bytes |
+|---|---|---|---|---|---|---|---|
+| 128 | 406,708 | under 0.1 | 165,283 | 172,441 | 13,080 | 19,725 | 34,360 |
+| 8,192 | 335,562,489 | 24.8 | 118,396,275 | 149,673,362 | 53,575,680 | 4,880,385 | 8,483,386 |
+
+- At 8,192 a face a block of `biome` averages 50 bytes and one of `root depth` 86 (worked out,
+  over 98,304 blocks).
+- At 8,192 a face the file is 553,401 bytes more than its sections, the header and the
+  deflated directory (worked out). The directory's lists are 786,432 bytes a field and
+  2,359,296 for the ground before deflation.
+- Each field is a pass of its own over the noise, so the two add 12.2 s to the ground's
+  12.6 s at 8,192 a face.
+- Before the fields, the ground alone at 16,384 a face: 973,806,157 bytes in 50.4 s, surface
+  286,622,707, band 0 471,469,201, band 1 214,302,720. Not measured again with the fields.
