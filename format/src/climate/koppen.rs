@@ -185,10 +185,11 @@ impl Year {
         })
     }
 
-    /// The year's class. Two rules here are this crate's own and were not checked against the
-    /// paper's wording: the arid classes are tested before every other, so a dry place too cold
-    /// for trees is arid and not polar, and a year that meets both the dry summer and the dry
-    /// winter rule has a dry summer only where summer is the drier half.
+    /// The year's class. Two rules are Peel et al. 2007's own words (section 2), which Beck's
+    /// table follows: "the B climates must be identified first", so a dry place too cold for
+    /// trees is arid and not polar, and a year that meets both the dry summer and the dry
+    /// winter rule has a dry winter "if the summer precipitation was greater than the winter
+    /// precipitation" and a dry summer otherwise.
     pub fn class(&self) -> Class {
         let rain_mm = self
             .rain_mm_per_day
@@ -264,10 +265,10 @@ impl Year {
             && summer.driest_mm < winter.wettest_mm / DRY_SUMMER_WINTER_DIVISOR;
         let meets_dry_winter_rule =
             winter.driest_mm < summer.wettest_mm / DRY_WINTER_SUMMER_DIVISOR;
-        let is_summer_drier_half = summer.total_mm < winter.total_mm;
+        let is_summer_wetter_half = summer.total_mm > winter.total_mm;
         let rain_pattern = match (meets_dry_summer_rule, meets_dry_winter_rule) {
             (true, false) => RainPattern::DrySummer,
-            (true, true) if is_summer_drier_half => RainPattern::DrySummer,
+            (true, true) if !is_summer_wetter_half => RainPattern::DrySummer,
             (_, true) => RainPattern::DryWinter,
             (false, false) => RainPattern::NoDrySeason,
         };
@@ -560,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn rain_that_meets_both_dry_seasons_is_dry_summer_only_when_summer_is_the_drier_half() {
+    fn rain_that_meets_both_dry_seasons_is_dry_winter_only_when_summer_is_the_wetter_half() {
         let celsius = [
             2.0, 3.0, 6.0, 10.0, 14.0, 18.0, 20.0, 19.0, 15.0, 11.0, 6.0, 3.0,
         ];
@@ -578,6 +579,17 @@ mod tests {
         );
         assert_eq!(wet_winter.class(), Class::Csb);
         assert_eq!(wet_summer.class(), Class::Cwb);
+
+        // Rates whose two halves sum to the same depth exactly, each a whole count of
+        // sixteenths so no rounding parts them.
+        let halves_alike = Year {
+            celsius,
+            rain_mm_per_day: [
+                1.0, 1.0, 0.0625, 0.125, 2.0, 2.0, 2.0, 2.0, 2.0, 1.0625, 3.0, 4.0,
+            ],
+            first_start_year_fraction: JANUARY_START_YEAR_FRACTION,
+        };
+        assert_eq!(halves_alike.class(), Class::Csb);
     }
 
     #[test]
