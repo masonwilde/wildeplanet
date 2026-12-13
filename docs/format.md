@@ -320,9 +320,11 @@ temperature and rain by the criteria of Beck et al. 2018 (Scientific Data 5, 180
   are April to September and October to March.
 - Arid is tested first, then tropical, then polar, then temperate against cold. A dry place
   whose warmest month is at or under 10 °C is so arid and not polar.
-- A year that meets both the dry summer and the dry winter rule has a dry summer only where
-  summer is the drier half.
-- Those two rules are this crate's and were not checked against the paper's wording.
+- A year that meets both the dry summer and the dry winter rule has a dry winter where summer's
+  rain is the greater and a dry summer otherwise.
+- Those two rules are Peel et al. 2007 (Hydrol. Earth Syst. Sci. 11, 1633-1644, section 2),
+  whose table Beck's follows: "the B climates must be identified first", and "Cw assigned if
+  the summer precipitation was greater than the winter precipitation", for Ds and Dw as well.
 - Thirty classes, `koppen::Class`, in Beck's order: `Af`, `Am`, `Aw`, `BWh`, `BWk`, `BSh`,
   `BSk`, `Csa`, `Csb`, `Csc`, `Cwa`, `Cwb`, `Cwc`, `Cfa`, `Cfb`, `Cfc`, `Dsa`, `Dsb`, `Dsc`,
   `Dsd`, `Dwa`, `Dwb`, `Dwc`, `Dwd`, `Dfa`, `Dfb`, `Dfc`, `Dfd`, `ET`, `EF`.
@@ -725,6 +727,11 @@ and the ground's bytes by surface and band.
 | `--cells <n>`, cells a face side | 128 |
 | `--out <dir>` | `.tmp/planets` |
 
+**`test_planet_passes`** times what writing the test planet is made of, each into nothing:
+every cell's elevation alone, a field of one value, that field with the elevations worked out
+and thrown away, the biome field, the root depth field and the whole file. `--seed <n>` (1),
+`--radius-m <m>` (166886), `--cells <n>` (8192).
+
 **`block_sizes`** rewrites a planet in memory with each block side and prints, for each, the bytes
 of its surfaces and two bands, the file's bytes, and the time to read a block to the surface, the
 first band and full depth.
@@ -769,7 +776,30 @@ Measured 2026-12-12 on 32 threads with `test_planet`, seed 1, radius 166,886 m, 
 - At 8,192 a face the file is 553,401 bytes more than its sections, the header and the
   deflated directory (worked out). The directory's lists are 786,432 bytes a field and
   2,359,296 for the ground before deflation.
-- Each field is a pass of its own over the noise, so the two add 12.2 s to the ground's
-  12.6 s at 8,192 a face.
+- Each field is a pass of its own over the noise. The passes are timed apart below.
+
+### Test planet passes
+
+Measured 2026-12-13 on 32 threads with `test_planet_passes` at 8,192 cells a face, three runs,
+nothing written to disk. The machine carried other work, a load of about 5.
+
+| Pass | Seconds, least to most |
+|---|---|
+| every cell's elevation, the work shared out once among the threads | 3.20 to 3.27 |
+| a field of one value | 0.30 to 0.32 |
+| a field of one value, the elevations worked out and thrown away | 4.38 (one run) |
+| the biome field | 4.06 to 4.73 |
+| the root depth field | 4.52 to 5.04 |
+| the whole file | 22.84 to 27.99 |
+
+- The elevations are 3.2 s of a field pass of 4.1 to 5.0 s.
+- The writer's batches add about 0.9 s to the elevations: 4.38 s against 3.22 + 0.30 in the
+  same run, with the values deflated the same in both.
+- Deflating a field's true values costs nothing that shows: the biome field took no longer
+  than the field of one value with the elevations worked out.
+- The ground's pass is what is left of the whole file, 14.3 to 18.2 s (worked out).
+- The whole file into nothing took as long as the 24.8 s to disk above, so the disk is not
+  what the time goes to. Why it varies by 5 s between runs was not found; the machine's other
+  work is a guess.
 - Before the fields, the ground alone at 16,384 a face: 973,806,157 bytes in 50.4 s, surface
   286,622,707, band 0 471,469,201, band 1 214,302,720. Not measured again with the fields.
