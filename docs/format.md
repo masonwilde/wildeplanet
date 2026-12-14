@@ -45,7 +45,7 @@ cells.
 | Part | Bytes |
 |---|---|
 | name | text |
-| kind: 1 field, 2 ground, any other number a `SectionKind::Other` | `u8` |
+| kind: 1 field, 2 ground, 3 orbit, any other number a `SectionKind::Other` | `u8` |
 | where the section starts in the file | `u64` |
 | its length in the file | `u64` |
 | its length inflated | `u64` |
@@ -279,6 +279,31 @@ A sample's value is stored × `scale` + `offset`, or no data where the stored nu
 hold whole`), and one whose pieces say they inflate to more than 1,032 times the section's bytes
 (`a field holds more than its bytes could inflate to`), before room is made for it.
 
+## The orbit
+
+One section named `orbit` (`orbit::SECTION_NAME`), kind 3, with no bytes of its own. A file may
+have none. Its description:
+
+| Part | Bytes |
+|---|---|
+| `axial_tilt_rad`, how far the axis leans from upright on the orbit | `f64` |
+| `day_s`, noon to noon | `f64` |
+| `year_s`, once round the star | `f64` |
+
+- The planet turns about `+Y`, which is north, eastward as Earth does. The four side faces
+  count their rows down from it.
+- The orbit is a circle. The star's strength and where in its year the planet is are not said.
+  A field of `Year` layers says where in the year its own layers lie.
+
+**Refused, by the writer and on reading:**
+
+| Refused | Error text |
+|---|---|
+| a tilt outside 0 to π, or not a number | `an orbit's tilt is not from nought to a half turn` |
+| a day or a year not finite and over 0 | `an orbit's day or year is no length of time` |
+| a description longer than the three numbers | `an orbit holds more than its three numbers` |
+| a section named `orbit` of another kind | `a section named orbit that is no orbit` |
+
 ## The fields this crate names
 
 No field is required. Each of these has a module giving its name, its description on a grid and
@@ -410,6 +435,7 @@ re-exported at the crate root.
 | `columns` | strata and columns in memory |
 | `material` | the lists |
 | `field` | the field section |
+| `orbit` | the orbit section and `Orbit` |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
 | `root_depth` | the `root_depth` field |
@@ -453,7 +479,7 @@ re-exported at the crate root.
 | `MAGIC`, `VERSION` | the file's first 8 bytes; 2 |
 | `read_version(impl Read)` | the version a file says |
 | `Header { name, seed, radius_m }` | what precedes the sections |
-| `SectionKind::{Field, Ground, Other(u8)}` | a section's kind |
+| `SectionKind::{Field, Ground, Orbit, Other(u8)}` | a section's kind |
 | `DirectoryEntry { name, kind, inflated_len, deflated_len }` | a section as listed |
 | `PlanetWriter::begin(to, &Header)` | starts a file |
 | `.write_field(&Field)` | writes a field held whole |
@@ -620,6 +646,17 @@ where each block lies. Every read is through `&self`.
 | `write_every_block` after a block was written | `write_every_block after a block was written` |
 | `finish` short of the blocks | `the field is short of its blocks` |
 | more pieces than the directory lists, with every section before | `more pieces than a directory can list` |
+
+### `orbit`
+
+| Item | Does |
+|---|---|
+| `SECTION_NAME` | `orbit` |
+| `Orbit { axial_tilt_rad, day_s, year_s }` | how the planet turns and goes round its star |
+| `Orbit::EARTH` | 23.44°, 86,400 s, 365.25 days of 86,400 s |
+| `.validate()` | refuses what the file refuses |
+| `PlanetWriter::write_orbit(&Orbit)` | writes the section, refusing a second |
+| `PlanetReader::orbit()`, `Orbit::read_at(&impl ReadAt)` | the file's orbit, `None` where it has none |
 
 ### `climate`
 

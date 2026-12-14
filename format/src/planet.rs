@@ -82,6 +82,8 @@ pub enum SectionKind {
     Field,
     /// The planet's ground in blocks, each piece of a block deflated on its own.
     Ground,
+    /// How the planet turns and goes round its star, all of it in the section's description.
+    Orbit,
     /// A kind added since this reader was written, by its number.
     Other(u8),
 }
@@ -89,11 +91,13 @@ pub enum SectionKind {
 impl SectionKind {
     const FIELD_CODE: u8 = 1;
     const GROUND_CODE: u8 = 2;
+    const ORBIT_CODE: u8 = 3;
 
     fn code(self) -> u8 {
         match self {
             SectionKind::Field => Self::FIELD_CODE,
             SectionKind::Ground => Self::GROUND_CODE,
+            SectionKind::Orbit => Self::ORBIT_CODE,
             SectionKind::Other(code) => code,
         }
     }
@@ -102,6 +106,7 @@ impl SectionKind {
         match code {
             Self::FIELD_CODE => SectionKind::Field,
             Self::GROUND_CODE => SectionKind::Ground,
+            Self::ORBIT_CODE => SectionKind::Orbit,
             other => SectionKind::Other(other),
         }
     }
@@ -559,7 +564,12 @@ pub(crate) mod tests {
             planet.entry("winds").map(|entry| entry.kind),
             Some(UNKNOWN_KIND)
         );
-        for kind in [SectionKind::Field, SectionKind::Ground, UNKNOWN_KIND] {
+        for kind in [
+            SectionKind::Field,
+            SectionKind::Ground,
+            SectionKind::Orbit,
+            UNKNOWN_KIND,
+        ] {
             assert_eq!(SectionKind::from_code(kind.code()), kind);
         }
     }

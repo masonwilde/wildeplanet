@@ -14,6 +14,7 @@ pub mod field;
 pub mod ground;
 pub mod material;
 mod noise;
+pub mod orbit;
 mod pieces;
 pub mod planet;
 pub mod planet_ground;
