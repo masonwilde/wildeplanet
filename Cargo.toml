@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["format"]
+members = ["format", "preview"]
 
 # The test planet's noise visits every cell, so even the test build is optimised.
 [profile.dev]

@@ -1,0 +1,69 @@
+# wildeplanet-preview
+
+Pages to look at a `.wp` planet file on. Crate `preview/`, reading through `wildeplanet-format`.
+
+## `globe_page`
+
+`globe_page <planet.wp> [--out <page.html>] [--cells <n>]`
+
+| Flag | Meaning | Unless said |
+|---|---|---|
+| `--out` | where the page goes | the planet's path with `.html` |
+| `--cells` | cells a face side the globe is drawn with, never more than the planet has | 512 |
+
+Writes one HTML file with everything in it. It opens from disk with no server and no network,
+in a browser with WebGL 2 and `DecompressionStream`.
+
+The planet's ground is held whole (`PlanetGround`), so planets up to about 1,024 cells a face.
+
+### The page
+
+- The ground raised on a sphere, north (+y) up. Drag spins, the wheel zooms.
+- **Relief raised**: ×1, true scale, to ×20.
+- **Water**: on, the top of each column is drawn and cells under water are blue. Off, the solid
+  ground is drawn.
+- **Colour by**: `height`, then every layer the planet knows.
+- The legend gives a measure's least and most on this planet and its unit, or the kinds' names.
+  A signed measure's ends are the same distance either side of nought.
+- A cell whose value is not known is grey.
+- `page.html#layer=<name>&raise=<n>&water=0` opens the page so.
+
+### Layers
+
+Each globe cell shows the planet's column, or a field's sample, at the cell's middle. Nothing
+is a blend but the heights.
+
+| Layer | From | Kind |
+|---|---|---|
+| `height` | solid elevation, or the column's top with water on, at cell corners: the mean of the cells meeting there | measure, m |
+| `top rock` | material of the first `solid` stratum | kinds |
+| `wearing rate` | `erosion_rate_m_per_my` | measure, m/My |
+| `worn off` | `eroded_thickness_m` | measure, m |
+| `bend, the sharper curvature` | `bend.curvature_along_per_m` | signed measure, 1/m |
+| `strain of the deepest rock` | the last stratum's two log shortenings summed | signed measure, log |
+| a field with category names | its first layer | kinds |
+| any other field | the mean of its layers at the cell | measure, the field's unit |
+
+A layer known at no cell is left out. A measure is stored in 255 steps from its least to its
+most. A layer of kinds names those met, up to 254.
+
+### What the page holds
+
+| Element | Holds |
+|---|---|
+| `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
+| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 under water; a byte a cell for each layer in the list's order |
+
+Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a row.
+
+### Measured
+
+2026-12-14, test planet of radius 166,886 m, seed 1, 1,024 cells a face, drawn at 512: the page
+is 6,892,536 bytes with 9 layers.
+
+### Loose
+
+- The cube's rule is written twice, in `cube.rs` and in the page's vertex shader.
+- Kinds are coloured by their place in the list, not by what they are.
+- No readout of the value under the cursor.
+- The page's drawing has no tests. It is checked by eye.

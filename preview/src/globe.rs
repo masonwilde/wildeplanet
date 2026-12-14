@@ -1,0 +1,322 @@
+//! A planet as a globe page draws it: a grid no wider than the planet's own, each cell showing
+//! the planet's column at its middle, so every value drawn is a real column's and none a blend.
+
+use wildeplanet_format::columns::Column;
+use wildeplanet_format::cube::{CubeGrid, Face};
+use wildeplanet_format::field::Field;
+use wildeplanet_format::planet_ground::PlanetGround;
+
+use crate::layer::Layer;
+
+const SOLID_FORM: &str = "solid";
+
+pub struct Globe {
+    pub grid: CubeGrid,
+    /// How high the solid ground stands at every cell corner, in [`corner_heights_m`]'s order.
+    pub solid_corner_heights_m: Vec<i16>,
+    /// The same for the top of each column, the water's surface over a sea or a lake.
+    pub surface_corner_heights_m: Vec<i16>,
+    /// One for a cell whose column has water on top and nought for any other, in grid order.
+    pub is_under_water: Vec<u8>,
+    pub layers: Vec<Layer>,
+}
+
+impl Globe {
+    /// A globe of a planet's ground and fields on a grid of `cells_per_side`, or of the
+    /// ground's own width where that is less. A layer nothing in the planet knows is left out.
+    pub fn new(ground: &PlanetGround, fields: &[Field], cells_per_side: u32) -> Globe {
+        let grid = CubeGrid::new(cells_per_side.min(ground.grid().cells_per_side()));
+        let samples = middle_samples(ground.grid(), grid);
+        let columns: Vec<Column<'_>> = samples
+            .iter()
+            .map(|&sample| ground.columns().column(sample))
+            .collect();
+        let corner_heights_of = |height_m: &dyn Fn(usize) -> f32| {
+            let cell_heights_m: Vec<f32> = samples.iter().map(|&sample| height_m(sample)).collect();
+            corner_heights_m(grid, &cell_heights_m)
+        };
+        let mut layers = column_layers(&columns);
+        layers.extend(fields.iter().filter_map(|field| field_layer(field, grid)));
+        Globe {
+            grid,
+            solid_corner_heights_m: corner_heights_of(&|sample| ground.solid_elevation_m(sample)),
+            surface_corner_heights_m: corner_heights_of(&|sample| {
+                f32::from(ground.elevation_m(sample))
+            }),
+            is_under_water: columns
+                .iter()
+                .map(|column| u8::from(column.water_strata_count() > 0))
+                .collect(),
+            layers,
+        }
+    }
+}
+
+fn cells(grid: CubeGrid) -> impl Iterator<Item = (Face, u32, u32)> {
+    let side = grid.cells_per_side();
+    Face::ALL.into_iter().flat_map(move |face| {
+        (0..side).flat_map(move |row| (0..side).map(move |column| (face, row, column)))
+    })
+}
+
+/// For every cell of `globe` in grid order, the sample of `source` whose cell the globe cell's
+/// middle falls in.
+pub fn middle_samples(source: CubeGrid, globe: CubeGrid) -> Vec<usize> {
+    cells(globe)
+        .map(|(face, row, column)| {
+            let (face, row, column) =
+                source.sample_containing(globe.sample_direction(face, row, column));
+            source.sample_index(face, row, column)
+        })
+        .collect()
+}
+
+/// How many corners a grid's cells have, each face counting its own edges' corners.
+pub fn corner_count(grid: CubeGrid) -> usize {
+    Face::ALL.len() * (grid.cells_per_side() as usize + 1).pow(2)
+}
+
+/// The height at every cell corner in whole metres: the mean of the cells that meet there, four
+/// of them or three at a corner of the cube. Face by face, row by row, a face holding one more
+/// corner each way than it has cells. Two faces give the corners of the edge they share the
+/// same heights, so the ground drawn from them has no cracks.
+pub fn corner_heights_m(grid: CubeGrid, cell_heights_m: &[f32]) -> Vec<i16> {
+    let side = i64::from(grid.cells_per_side());
+    let mut heights_m = Vec::with_capacity(corner_count(grid));
+    for face in Face::ALL {
+        for row in 0..=side {
+            for column in 0..=side {
+                let mut meeting: Vec<usize> = [
+                    (row - 1, column - 1),
+                    (row - 1, column),
+                    (row, column - 1),
+                    (row, column),
+                ]
+                .into_iter()
+                .map(|(row, column)| {
+                    let (face, row, column) = grid.wrapped_sample(face, row, column);
+                    grid.sample_index(face, row, column)
+                })
+                .collect();
+                meeting.sort_unstable();
+                meeting.dedup();
+                let sum_m: f64 = meeting
+                    .iter()
+                    .map(|&cell| f64::from(cell_heights_m[cell]))
+                    .sum();
+                heights_m.push((sum_m / meeting.len() as f64).round() as i16);
+            }
+        }
+    }
+    heights_m
+}
+
+fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let (sum, count) = values.fold((0.0, 0usize), |(sum, count), value| {
+        (sum + value, count + 1)
+    });
+    (count > 0).then(|| sum / count as f64)
+}
+
+fn top_rock<'a>(column: &Column<'a>) -> Option<&'a str> {
+    (0..column.len())
+        .find(|&index| column.form_name(index) == Some(SOLID_FORM))
+        .and_then(|index| column.material_name(index))
+}
+
+/// The layers a planet's columns give: the rock at the top, the wear, the plate's sharper bend
+/// and the deepest rock's strain, its two amounts together.
+fn column_layers(columns: &[Column<'_>]) -> Vec<Layer> {
+    let measure = |name, unit, is_signed, value: &dyn Fn(&Column<'_>) -> Option<f32>| {
+        let values: Vec<Option<f64>> = columns
+            .iter()
+            .map(|column| value(column).map(f64::from))
+            .collect();
+        Layer::measure(name, unit, is_signed, &values)
+    };
+    let top_rocks: Vec<Option<&str>> = columns.iter().map(top_rock).collect();
+    [
+        Layer::kinds("top rock", &top_rocks),
+        measure("wearing rate", "m/My", false, &|column| {
+            column.state().erosion_rate_m_per_my
+        }),
+        measure("worn off", "m", false, &|column| {
+            column.state().eroded_thickness_m
+        }),
+        measure("bend, the sharper curvature", "1/m", true, &|column| {
+            column.state().bend.map(|bend| bend.curvature_along_per_m)
+        }),
+        measure("strain of the deepest rock", "log", true, &|column| {
+            let strain = column.strata().last()?.strain?;
+            Some(strain.log_shortening_along + strain.log_shortening_across)
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// A field as a layer on a grid: a field of kinds by its first layer's names, a measure by the
+/// mean of its layers at each cell.
+fn field_layer(field: &Field, grid: CubeGrid) -> Option<Layer> {
+    let description = field.description();
+    let samples = middle_samples(description.grid(), grid);
+    let layer_count = description.layer_count as usize;
+    if description.category_names.is_empty() {
+        let values: Vec<Option<f64>> = samples
+            .iter()
+            .map(|&sample| mean((0..layer_count).filter_map(|layer| field.value(layer, sample))))
+            .collect();
+        let name = if layer_count > 1 {
+            format!("{}, mean of its {layer_count} layers", description.name)
+        } else {
+            description.name.clone()
+        };
+        return Layer::measure(&name, &description.unit, false, &values);
+    }
+    let kinds: Vec<Option<&str>> = samples
+        .iter()
+        .map(|&sample| {
+            let number = field.value(0, sample)? as usize;
+            let name = description.category_names.get(number.checked_sub(1)?)?;
+            Some(name.as_str())
+        })
+        .collect();
+    Layer::kinds(&description.name, &kinds)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io::Cursor;
+
+    use wildeplanet_format::orbit::Orbit;
+    use wildeplanet_format::planet::PlanetReader;
+    use wildeplanet_format::planet::SectionKind;
+    use wildeplanet_format::test_planet;
+
+    use super::*;
+
+    const RADIUS_M: u32 = 166_886;
+    const SEED: u32 = 1;
+
+    fn layer_names(globe: &Globe) -> Vec<&str> {
+        globe
+            .layers
+            .iter()
+            .map(|layer| layer.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_globe_cell_takes_the_sample_at_its_middle() {
+        let (source, globe) = (CubeGrid::new(12), CubeGrid::new(4));
+        let samples = middle_samples(source, globe);
+        for (cell, (face, row, column)) in cells(globe).enumerate() {
+            assert_eq!(
+                samples[cell],
+                source.sample_index(face, 3 * row + 1, 3 * column + 1)
+            );
+        }
+    }
+
+    #[test]
+    fn faces_give_the_corners_of_an_edge_they_share_the_same_heights() {
+        let grid = CubeGrid::new(6);
+        let cell_heights_m: Vec<f32> = (0..grid.sample_count())
+            .map(|cell| (cell * 7_919 % 1_000) as f32)
+            .collect();
+        let heights_m = corner_heights_m(grid, &cell_heights_m);
+        let side = grid.cells_per_side();
+        let mut by_place: BTreeMap<[i64; 3], Vec<i16>> = BTreeMap::new();
+        let mut corner = 0;
+        for face in Face::ALL {
+            for row in 0..=side {
+                for column in 0..=side {
+                    let place = grid
+                        .direction_at(face, f64::from(column), f64::from(row))
+                        .to_array()
+                        .map(|part| (part * 1e6).round() as i64);
+                    by_place.entry(place).or_default().push(heights_m[corner]);
+                    corner += 1;
+                }
+            }
+        }
+        let shared: Vec<&Vec<i16>> = by_place.values().filter(|held| held.len() > 1).collect();
+        assert!(!shared.is_empty());
+        for held in shared {
+            assert!(held.iter().all(|&height_m| height_m == held[0]), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_corner_inside_a_face_stands_at_the_mean_of_its_four_cells() {
+        let grid = CubeGrid::new(2);
+        let mut cell_heights_m = vec![0.0; grid.sample_count()];
+        for (cell, height_m) in [(0, 10.0), (1, 20.0), (2, 30.0), (3, 60.0)] {
+            cell_heights_m[cell] = height_m;
+        }
+        let heights_m = corner_heights_m(grid, &cell_heights_m);
+        let corners_per_side = grid.cells_per_side() as usize + 1;
+        assert_eq!(heights_m[corners_per_side + 1], 30);
+    }
+
+    #[test]
+    fn a_globe_is_no_wider_than_its_planet() {
+        let ground = test_planet::planet("narrow", SEED, RADIUS_M, CubeGrid::new(8));
+        assert_eq!(Globe::new(&ground, &[], 512).grid, CubeGrid::new(8));
+        assert_eq!(Globe::new(&ground, &[], 4).grid, CubeGrid::new(4));
+    }
+
+    #[test]
+    fn a_globe_has_the_layers_its_planet_knows_and_no_others() {
+        let mut file = Vec::new();
+        test_planet::write(
+            "whole",
+            SEED,
+            RADIUS_M,
+            CubeGrid::new(16),
+            &Orbit::EARTH,
+            &mut file,
+        )
+        .unwrap();
+        let ground = PlanetGround::read(Cursor::new(&file)).unwrap();
+        let mut planet = PlanetReader::open(Cursor::new(&file)).unwrap();
+        let field_names: Vec<String> = planet
+            .entries()
+            .iter()
+            .filter(|entry| entry.kind == SectionKind::Field)
+            .map(|entry| entry.name.clone())
+            .collect();
+        let fields: Vec<Field> = field_names
+            .iter()
+            .map(|name| planet.read_field(name).unwrap().unwrap())
+            .collect();
+
+        let without_fields = Globe::new(&ground, &[], 16);
+        assert!(layer_names(&without_fields).contains(&"wearing rate"));
+        assert!(!layer_names(&without_fields).contains(&"biome"));
+
+        let with_fields = Globe::new(&ground, &fields, 16);
+        assert!(layer_names(&with_fields).contains(&"biome"));
+        assert_eq!(
+            with_fields.layers.len(),
+            without_fields.layers.len() + fields.len()
+        );
+        for layer in &with_fields.layers {
+            assert_eq!(layer.steps.len(), with_fields.grid.sample_count());
+        }
+    }
+
+    #[test]
+    fn water_is_over_the_cells_whose_solid_ground_is_under_the_surface() {
+        let ground = test_planet::planet("wet", SEED, RADIUS_M, CubeGrid::new(16));
+        let globe = Globe::new(&ground, &[], 16);
+        for (cell, &is_under_water) in globe.is_under_water.iter().enumerate() {
+            let is_solid_lower =
+                ground.solid_elevation_m(cell) < f32::from(ground.elevation_m(cell));
+            assert_eq!(is_under_water == 1, is_solid_lower);
+        }
+        assert!(globe.is_under_water.contains(&0) && globe.is_under_water.contains(&1));
+    }
+}

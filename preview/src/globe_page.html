@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planet</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0d12;
+    color: #dfe3ea;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #globe {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    cursor: grab;
+  }
+  #globe.dragged { cursor: grabbing; }
+  #panel {
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    width: 264px;
+    max-height: calc(100vh - 48px);
+    overflow: auto;
+    padding: 14px;
+    background: rgba(17, 20, 28, 0.9);
+    border: 1px solid #2a3040;
+    border-radius: 8px;
+  }
+  h1 { margin: 0; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+  #facts { margin: 2px 0 12px; color: #98a1b3; font-size: 12.5px; }
+  label { display: block; margin: 10px 0 0; color: #98a1b3; font-size: 12.5px; }
+  label.box { color: #dfe3ea; font-size: 14px; }
+  select, input[type="range"] { display: block; width: 100%; margin-top: 4px; }
+  select {
+    padding: 5px 6px;
+    background: #1a1f2b;
+    color: #dfe3ea;
+    border: 1px solid #343b4d;
+    border-radius: 5px;
+    font: inherit;
+  }
+  input { accent-color: #6aa7ff; }
+  #legend { margin-top: 14px; }
+  #legend .bar { height: 12px; border-radius: 3px; }
+  #legend .ends {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 3px;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  #legend .unit { margin-top: 2px; color: #98a1b3; font-size: 12.5px; }
+  #legend ul { margin: 0; padding: 0; list-style: none; }
+  #legend li { display: flex; gap: 8px; align-items: baseline; margin: 3px 0; font-size: 13px; }
+  #legend .swatch {
+    flex: none;
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    transform: translateY(1px);
+  }
+  #help { margin: 12px 0 0; color: #98a1b3; font-size: 12.5px; }
+  #problem { margin: 12px 0 0; color: #ff9a8a; }
+</style>
+</head>
+<body>
+<canvas id="globe"></canvas>
+<div id="panel">
+  <h1 id="name"></h1>
+  <p id="facts"></p>
+  <label>Colour by
+    <select id="layer"></select>
+  </label>
+  <label>Relief raised <output id="raise-said"></output>
+    <input id="raise" type="range" min="1" max="20" step="1" value="1">
+  </label>
+  <label class="box"><input id="water" type="checkbox" checked> Water</label>
+  <div id="legend"></div>
+  <p id="help">Drag to spin. Scroll to zoom.</p>
+  <p id="problem" hidden></p>
+</div>
+<script id="list" type="application/json">__GLOBE_LIST__</script>
+<script id="numbers" type="application/octet-stream">__GLOBE_NUMBERS__</script>
+<script>
+'use strict';
+
+const FACE_COUNT = 6;
+const UNKNOWN_STEP = 255;
+const MAX_STEP = 254;
+const PALETTE_SIZE = 256;
+const UNKNOWN_COLOUR = [85, 88, 96];
+const FIELD_OF_VIEW_RAD = 40 * Math.PI / 180;
+const MIN_GAP = 0.02;
+const MAX_GAP = 8;
+const FIRST_GAP = 2.2;
+const SPIN_RAD_PER_PIXEL = 0.0035;
+const ZOOM_PER_WHEEL_UNIT = 0.0015;
+const HEIGHTS_UNIT = 0, WATER_UNIT = 1, STEPS_UNIT = 2, PALETTE_UNIT = 3;
+
+const VERTEX_SHADER = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp isampler2DArray;
+
+uniform isampler2DArray heights;
+uniform int face;
+uniform int is_water_shown;
+uniform int corners_per_side;
+uniform vec3 normal;
+uniform vec3 column_axis;
+uniform vec3 row_axis;
+uniform float raise_per_m;
+uniform mat3 spin;
+uniform mat4 view_projection;
+
+out vec2 cell;
+out float height_m;
+out vec3 facing;
+
+const float QUARTER_PI = 0.7853981633974483;
+
+float height_at(ivec2 corner) {
+  return float(texelFetch(heights, ivec3(corner, face + 6 * is_water_shown), 0).r);
+}
+
+// The cube's rule, as CubeGrid::direction_at has it: equal steps along a face are equal angles.
+vec3 place(ivec2 corner) {
+  vec2 angle = (vec2(corner) / float(corners_per_side - 1) * 2.0 - 1.0) * QUARTER_PI;
+  vec3 direction = normalize(normal + tan(angle.x) * column_axis + tan(angle.y) * row_axis);
+  return direction * (1.0 + height_at(corner) * raise_per_m);
+}
+
+void main() {
+  ivec2 corner = ivec2(gl_VertexID % corners_per_side, gl_VertexID / corners_per_side);
+  ivec2 last = ivec2(corners_per_side - 1);
+  vec3 along_columns = place(min(corner + ivec2(1, 0), last)) - place(max(corner - ivec2(1, 0), ivec2(0)));
+  vec3 along_rows = place(min(corner + ivec2(0, 1), last)) - place(max(corner - ivec2(0, 1), ivec2(0)));
+  facing = spin * normalize(cross(along_columns, along_rows));
+  cell = vec2(corner);
+  height_m = height_at(corner);
+  gl_Position = view_projection * vec4(spin * place(corner), 1.0);
+}`;
+
+const FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2DArray;
+
+uniform usampler2DArray water;
+uniform usampler2DArray steps;
+uniform sampler2D palette;
+uniform int face;
+uniform int is_water_shown;
+uniform int is_coloured_by_height;
+uniform int corners_per_side;
+uniform float least_height_m;
+uniform float most_height_m;
+
+in vec2 cell;
+in float height_m;
+in vec3 facing;
+out vec4 colour;
+
+const vec3 LAMP = vec3(-0.4588, 0.5608, 0.6900);
+const vec3 WATER = vec3(0.11, 0.29, 0.50);
+const float SHADE = 0.38;
+const float MAX_STEP = 254.0;
+
+void main() {
+  ivec3 here = ivec3(clamp(ivec2(floor(cell)), ivec2(0), ivec2(corners_per_side - 2)), face);
+  int step_here;
+  if (is_coloured_by_height == 1) {
+    float fraction = (height_m - least_height_m) / max(most_height_m - least_height_m, 1.0);
+    step_here = int(clamp(fraction, 0.0, 1.0) * MAX_STEP + 0.5);
+  } else {
+    step_here = int(texelFetch(steps, here, 0).r);
+  }
+  vec3 base = texelFetch(palette, ivec2(step_here, 0), 0).rgb;
+  if (is_water_shown == 1 && texelFetch(water, here, 0).r == 1u) {
+    base = WATER;
+  }
+  float lit = SHADE + (1.0 - SHADE) * max(dot(normalize(facing), LAMP), 0.0);
+  colour = vec4(base * lit, 1.0);
+}`;
+
+const list = JSON.parse(document.getElementById('list').textContent);
+const cellsPerSide = list.cells_per_side;
+const cornersPerSide = cellsPerSide + 1;
+const cornerCount = FACE_COUNT * cornersPerSide * cornersPerSide;
+const cellCount = FACE_COUNT * cellsPerSide * cellsPerSide;
+const HEIGHT_LAYER = { name: 'height', unit: 'm', is_height: true };
+
+function say(problem) {
+  const line = document.getElementById('problem');
+  line.textContent = String(problem && problem.message || problem);
+  line.hidden = false;
+}
+
+async function inflated(base64) {
+  const text = atob(base64.trim());
+  const deflated = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) deflated[i] = text.charCodeAt(i);
+  const stream = new Blob([deflated]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function rgb(hex) {
+  return [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16));
+}
+
+// The colour a fraction of the way along evenly spaced colours.
+function along(colours, fraction) {
+  const place = Math.min(Math.max(fraction, 0), 1) * (colours.length - 1);
+  const before = Math.min(Math.floor(place), colours.length - 2);
+  const a = colours[before], b = colours[before + 1], t = place - before;
+  return a.map((part, i) => Math.round(part + (b[i] - part) * t));
+}
+
+const SEQUENTIAL = ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'].map(rgb);
+const DIVERGING = ['#2166ac', '#92c5de', '#f7f7f7', '#f4a582', '#b2182b'].map(rgb);
+const UNDER_NOUGHT = ['#18233d', '#3d5a80', '#c9b78f'].map(rgb);
+const OVER_NOUGHT = ['#3f7d3a', '#a8b45a', '#d9c36a', '#8a5a2b', '#f4f1ec'].map(rgb);
+
+function kindColour(place) {
+  const hue = (place * 137.508) % 360, saturation = 0.55, lightness = place % 2 ? 0.62 : 0.48;
+  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+  const part = offset => {
+    const k = (offset + hue / 30) % 12;
+    return Math.round(255 * (lightness - chroma / 2 * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  };
+  return [part(0), part(8), part(4)];
+}
+
+function heightColour(height_m, least_m, most_m) {
+  if (height_m < 0) return along(UNDER_NOUGHT, least_m < 0 ? 1 - height_m / least_m : 1);
+  return along(OVER_NOUGHT, most_m > 0 ? height_m / most_m : 0);
+}
+
+// The colour of every step of a layer, the last being that of a value not known.
+function paletteOf(layer, leastHeight_m, mostHeight_m) {
+  const colours = [];
+  const stepHeight_m = (mostHeight_m - leastHeight_m) / MAX_STEP;
+  for (let step = 0; step <= MAX_STEP; step++) {
+    const fraction = step / MAX_STEP;
+    if (layer.is_height) {
+      // The step that nought falls in is coloured as nought, so a shore is not drawn as sea floor.
+      const height_m = leastHeight_m + stepHeight_m * step;
+      const isNoughtsStep = Math.abs(height_m) <= stepHeight_m / 2;
+      colours.push(heightColour(isNoughtsStep ? 0 : height_m, leastHeight_m, mostHeight_m));
+    } else if (layer.kinds) {
+      colours.push(step < layer.kinds.length ? kindColour(step) : UNKNOWN_COLOUR);
+    } else {
+      colours.push(along(layer.is_signed ? DIVERGING : SEQUENTIAL, fraction));
+    }
+  }
+  colours.push(UNKNOWN_COLOUR);
+  return colours;
+}
+
+function numberSaid(value) {
+  if (value === 0) return '0';
+  const size = Math.abs(value);
+  if (size >= 1e5 || size < 1e-2) return value.toExponential(2).replace('e', ' × 10^').replace('+', '');
+  return String(Number(value.toPrecision(3)));
+}
+
+function css(colour) {
+  return `rgb(${colour.join(',')})`;
+}
+
+function element(tag, className, text) {
+  const made = document.createElement(tag);
+  if (className) made.className = className;
+  if (text !== undefined) made.textContent = text;
+  return made;
+}
+
+function showLegend(layer, colours, least, most) {
+  const legend = document.getElementById('legend');
+  legend.replaceChildren();
+  if (layer.kinds) {
+    const kinds = element('ul');
+    layer.kinds.forEach((name, place) => {
+      const kind = element('li');
+      const swatch = element('span', 'swatch');
+      swatch.style.background = css(colours[place]);
+      kind.append(swatch, element('span', '', name));
+      kinds.append(kind);
+    });
+    legend.append(kinds);
+    return;
+  }
+  const bar = element('div', 'bar');
+  const stops = [];
+  for (let stop = 0; stop <= 16; stop++) {
+    stops.push(`${css(colours[Math.round(stop / 16 * MAX_STEP)])} ${stop / 16 * 100}%`);
+  }
+  bar.style.background = `linear-gradient(to right, ${stops.join(', ')})`;
+  const ends = element('div', 'ends');
+  ends.append(element('span', '', numberSaid(least)));
+  if (layer.is_signed) ends.append(element('span', '', '0'));
+  ends.append(element('span', '', numberSaid(most)));
+  legend.append(bar, ends, element('div', 'unit', layer.unit || 'no unit'));
+}
+
+function shader(gl, kind, source) {
+  const made = gl.createShader(kind);
+  gl.shaderSource(made, source);
+  gl.compileShader(made);
+  if (!gl.getShaderParameter(made, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(made));
+  return made;
+}
+
+function program(gl) {
+  const made = gl.createProgram();
+  gl.attachShader(made, shader(gl, gl.VERTEX_SHADER, VERTEX_SHADER));
+  gl.attachShader(made, shader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER));
+  gl.linkProgram(made);
+  if (!gl.getProgramParameter(made, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(made));
+  return made;
+}
+
+function unfiltered(gl, target) {
+  gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+// Two triangles a cell, wound so each faces out of the planet, the same for every face.
+function cellTriangles() {
+  const corners = new Uint32Array(cellsPerSide * cellsPerSide * 6);
+  let at = 0;
+  for (let row = 0; row < cellsPerSide; row++) {
+    for (let column = 0; column < cellsPerSide; column++) {
+      const here = row * cornersPerSide + column, below = here + cornersPerSide;
+      corners.set([here, here + 1, below, here + 1, below + 1, below], at);
+      at += 6;
+    }
+  }
+  return corners;
+}
+
+function perspective(aspect, near, far, distance) {
+  const f = 1 / Math.tan(FIELD_OF_VIEW_RAD / 2);
+  const depth = (far + near) / (near - far), shift = 2 * far * near / (near - far);
+  // The projection times a step back of the distance, column by column.
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, depth, -1,
+    0, 0, shift - distance * depth, distance,
+  ]);
+}
+
+function spinOf(yaw, pitch) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  return new Float32Array([
+    cy, sp * sy, -cp * sy,
+    0, cp, sp,
+    sy, -sp * cy, cp * cy,
+  ]);
+}
+
+async function main() {
+  document.title = `${list.name} · globe`;
+  document.getElementById('name').textContent = list.name;
+  document.getElementById('facts').textContent =
+    `radius ${numberSaid(list.radius_m / 1000)} km, drawn at ${cellsPerSide} cells a face side`;
+
+  const canvas = document.getElementById('globe');
+  const gl = canvas.getContext('webgl2', { antialias: true });
+  if (!gl) throw new Error('This browser has no WebGL 2, which the globe is drawn with.');
+
+  const numbers = await inflated(document.getElementById('numbers').textContent);
+  const heights_m = new Int16Array(numbers.buffer, 0, 2 * cornerCount);
+  const layersStart = heights_m.byteLength + cellCount;
+  const water = numbers.subarray(heights_m.byteLength, layersStart);
+  const stepsOf = place => numbers.subarray(layersStart + place * cellCount, layersStart + (place + 1) * cellCount);
+
+  let leastHeight_m = Infinity, mostHeight_m = -Infinity;
+  for (let corner = 0; corner < cornerCount; corner++) {
+    leastHeight_m = Math.min(leastHeight_m, heights_m[corner]);
+    mostHeight_m = Math.max(mostHeight_m, heights_m[corner]);
+  }
+
+  const drawn = program(gl);
+  gl.useProgram(drawn);
+  const uniform = name => gl.getUniformLocation(drawn, name);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+  gl.activeTexture(gl.TEXTURE0 + HEIGHTS_UNIT);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+  unfiltered(gl, gl.TEXTURE_2D_ARRAY);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R16I, cornersPerSide, cornersPerSide, 2 * FACE_COUNT, 0,
+    gl.RED_INTEGER, gl.SHORT, heights_m);
+
+  gl.activeTexture(gl.TEXTURE0 + WATER_UNIT);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+  unfiltered(gl, gl.TEXTURE_2D_ARRAY);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8UI, cellsPerSide, cellsPerSide, FACE_COUNT, 0,
+    gl.RED_INTEGER, gl.UNSIGNED_BYTE, water);
+
+  gl.activeTexture(gl.TEXTURE0 + STEPS_UNIT);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+  unfiltered(gl, gl.TEXTURE_2D_ARRAY);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8UI, cellsPerSide, cellsPerSide, FACE_COUNT, 0,
+    gl.RED_INTEGER, gl.UNSIGNED_BYTE, water);
+
+  gl.activeTexture(gl.TEXTURE0 + PALETTE_UNIT);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  unfiltered(gl, gl.TEXTURE_2D);
+
+  gl.uniform1i(uniform('heights'), HEIGHTS_UNIT);
+  gl.uniform1i(uniform('water'), WATER_UNIT);
+  gl.uniform1i(uniform('steps'), STEPS_UNIT);
+  gl.uniform1i(uniform('palette'), PALETTE_UNIT);
+  gl.uniform1i(uniform('corners_per_side'), cornersPerSide);
+  gl.uniform1f(uniform('least_height_m'), leastHeight_m);
+  gl.uniform1f(uniform('most_height_m'), mostHeight_m);
+
+  gl.bindVertexArray(gl.createVertexArray());
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  const triangles = cellTriangles();
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
+  gl.enable(gl.DEPTH_TEST);
+
+  const view = { yaw: 0, pitch: 0, gap: FIRST_GAP, raise: 1, isWaterShown: true };
+  let isDrawAsked = false;
+
+  function draw() {
+    isDrawAsked = false;
+    const width = Math.round(canvas.clientWidth * devicePixelRatio);
+    const height = Math.round(canvas.clientHeight * devicePixelRatio);
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0.043, 0.051, 0.071, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const raisePer_m = view.raise / list.radius_m;
+    const reach = 1 + Math.max(Math.abs(leastHeight_m), Math.abs(mostHeight_m)) * raisePer_m;
+    const distance = reach + view.gap;
+    gl.uniform1f(uniform('raise_per_m'), raisePer_m);
+    gl.uniform1i(uniform('is_water_shown'), view.isWaterShown ? 1 : 0);
+    gl.uniformMatrix3fv(uniform('spin'), false, spinOf(view.yaw, view.pitch));
+    gl.uniformMatrix4fv(uniform('view_projection'), false,
+      perspective(width / height, view.gap / 2, distance + reach, distance));
+    list.faces.forEach((face, place) => {
+      gl.uniform1i(uniform('face'), place);
+      gl.uniform3fv(uniform('normal'), face.normal);
+      gl.uniform3fv(uniform('column_axis'), face.column_axis);
+      gl.uniform3fv(uniform('row_axis'), face.row_axis);
+      gl.drawElements(gl.TRIANGLES, triangles.length, gl.UNSIGNED_INT, 0);
+    });
+  }
+
+  function askDraw() {
+    if (!isDrawAsked) {
+      isDrawAsked = true;
+      requestAnimationFrame(draw);
+    }
+  }
+
+  const layers = [HEIGHT_LAYER, ...list.layers];
+  function show(layer) {
+    const colours = paletteOf(layer, leastHeight_m, mostHeight_m);
+    gl.activeTexture(gl.TEXTURE0 + PALETTE_UNIT);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, PALETTE_SIZE, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+      new Uint8Array(colours.flatMap(colour => [...colour, 255])));
+    gl.uniform1i(uniform('is_coloured_by_height'), layer.is_height ? 1 : 0);
+    if (!layer.is_height) {
+      gl.activeTexture(gl.TEXTURE0 + STEPS_UNIT);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, cellsPerSide, cellsPerSide, FACE_COUNT,
+        gl.RED_INTEGER, gl.UNSIGNED_BYTE, stepsOf(list.layers.indexOf(layer)));
+    }
+    if (layer.is_height) showLegend(layer, colours, leastHeight_m, mostHeight_m);
+    else showLegend(layer, colours, layer.least, layer.most);
+    askDraw();
+  }
+
+  const chooser = document.getElementById('layer');
+  layers.forEach((layer, place) => {
+    const choice = element('option', '', layer.name);
+    choice.value = String(place);
+    chooser.append(choice);
+  });
+  chooser.addEventListener('change', () => show(layers[Number(chooser.value)]));
+
+  const raise = document.getElementById('raise');
+  const sayRaise = () => {
+    view.raise = Number(raise.value);
+    document.getElementById('raise-said').textContent = `× ${view.raise}`;
+    askDraw();
+  };
+  raise.addEventListener('input', sayRaise);
+
+  const waterBox = document.getElementById('water');
+  waterBox.addEventListener('change', () => {
+    view.isWaterShown = waterBox.checked;
+    askDraw();
+  });
+
+  let held = null;
+  canvas.addEventListener('pointerdown', event => {
+    held = { x: event.clientX, y: event.clientY };
+    canvas.setPointerCapture(event.pointerId);
+    canvas.classList.add('dragged');
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!held) return;
+    const turn = SPIN_RAD_PER_PIXEL * Math.min(1, view.gap);
+    view.yaw += (event.clientX - held.x) * turn;
+    view.pitch += (event.clientY - held.y) * turn;
+    view.pitch = Math.min(Math.max(view.pitch, -Math.PI / 2), Math.PI / 2);
+    held = { x: event.clientX, y: event.clientY };
+    askDraw();
+  });
+  const release = () => {
+    held = null;
+    canvas.classList.remove('dragged');
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    const gap = view.gap * Math.exp(event.deltaY * ZOOM_PER_WHEEL_UNIT);
+    view.gap = Math.min(Math.max(gap, MIN_GAP), MAX_GAP);
+    askDraw();
+  }, { passive: false });
+  addEventListener('resize', askDraw);
+
+  // A page opened with `#layer=biome&raise=5&water=0` starts so.
+  const asked = new URLSearchParams(location.hash.slice(1));
+  const askedLayer = layers.findIndex(layer => layer.name === asked.get('layer'));
+  if (askedLayer >= 0) chooser.value = String(askedLayer);
+  if (asked.has('raise')) raise.value = asked.get('raise');
+  if (asked.get('water') === '0') waterBox.checked = false;
+  view.isWaterShown = waterBox.checked;
+  sayRaise();
+  show(layers[Number(chooser.value)]);
+}
+
+main().catch(say);
+</script>
+</body>
+</html>

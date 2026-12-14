@@ -1,0 +1,17 @@
+[package]
+name = "wildeplanet-preview"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-only"
+description = "Pages to look at a .wp planet file on."
+
+[[bin]]
+name = "globe_page"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1.1"
+serde_json = "1"
+wildeplanet-format = { path = "../format" }
