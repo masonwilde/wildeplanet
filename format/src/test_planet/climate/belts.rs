@@ -3,10 +3,9 @@
 //! easterlies. Each belt says which way the wind at the ground blows and whether air rises.
 //!
 //! How wide the tropical cell is comes from how fast the planet turns, by Held and Hou 1980
-//! (J. Atmos. Sci. 37, 515-533). The paper was not reached: the formula and Earth's numbers
-//! are from lecture notes that follow it (van Delden, Utrecht, Atmospheric Dynamics chapter 8,
-//! and Smith, Munich, Tropical Meteorology chapter 5, read 2026-12-14). It is worked out at
-//! Earth's size whatever the planet's, so a small planet keeps Earth's belts.
+//! (J. Atmos. Sci. 37, 515-533, read 2026-12-14): its equation 17, with the height and the
+//! warmth of its standard case, equation 25. It is worked out at Earth's size whatever the
+//! planet's, so a small planet keeps Earth's belts.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -17,12 +16,16 @@ use crate::orbit::Orbit;
 pub(super) const EARTH_RADIUS_M: f64 = 6.371e6;
 const EARTH_GRAVITY_M_PER_S2: f64 = 9.81;
 
-/// How high the tropical cell reaches, in metres (Smith's notes).
-const CELL_HEIGHT_M: f64 = 12_000.0;
+/// How high the tropical cell reaches, in metres: the paper's `H`.
+const CELL_HEIGHT_M: f64 = 8_000.0;
 
 /// How much warmer the equator would be than the pole were no heat carried, as a share of
-/// the mean: 40 K of 255 K (Smith's notes).
-const EQUATOR_TO_POLE_SHARE: f64 = 40.0 / 255.0;
+/// the mean: the paper's `Δ_H`.
+const EQUATOR_TO_POLE_SHARE: f64 = 1.0 / 3.0;
+
+/// How many times the search for the cell's edge halves its bracket, which leaves it within
+/// an `f64`'s last place.
+const CELL_EDGE_HALVING_COUNT: u32 = 64;
 
 /// How far from the equator the rain belt may follow the warmth, as a share of the tropical
 /// cell's width. A guess.
@@ -65,16 +68,35 @@ pub(super) struct Air {
 }
 
 /// How far from the equator the tropical cell reaches on a planet turning this fast, in
-/// radians, a quarter turn at most. Earth's comes to 21.6° (worked out), narrower than the 30°
-/// seen, as the theory is known to be.
+/// radians. Earth's comes to 24.1° (worked out), where 30° is seen. A planet hardly turning
+/// has a cell that nears its poles and never passes them.
 pub(super) fn tropical_cell_width_rad(orbit: &Orbit) -> f64 {
     // The planet turns once more against the stars each year than it has days.
     let turn_rad_per_s = TAU / orbit.day_s + TAU / orbit.year_s;
     let rim_speed_m_per_s = turn_rad_per_s * EARTH_RADIUS_M;
-    let width_rad = (5.0 / 3.0 * EARTH_GRAVITY_M_PER_S2 * CELL_HEIGHT_M * EQUATOR_TO_POLE_SHARE)
-        .sqrt()
-        / rim_speed_m_per_s;
-    width_rad.min(FRAC_PI_2)
+    let thermal_rossby_number = EARTH_GRAVITY_M_PER_S2 * CELL_HEIGHT_M * EQUATOR_TO_POLE_SHARE
+        / (rim_speed_m_per_s * rim_speed_m_per_s);
+    libm::asin(cell_edge_latitude_sine(thermal_rossby_number))
+}
+
+/// The sine of the latitude of the tropical cell's edge: the root of the paper's equation 17,
+/// which is above nothing for a narrower cell and below it for a wider one.
+fn cell_edge_latitude_sine(thermal_rossby_number: f64) -> f64 {
+    let mut narrower = 0.0_f64;
+    let mut wider = 1.0_f64;
+    for _ in 0..CELL_EDGE_HALVING_COUNT {
+        let sine = (narrower + wider) / 2.0;
+        let imbalance = (4.0 * thermal_rossby_number - 1.0) / 3.0 * sine.powi(3)
+            - sine.powi(5) / (1.0 - sine * sine)
+            - sine
+            + libm::atanh(sine);
+        if imbalance > 0.0 {
+            narrower = sine;
+        } else {
+            wider = sine;
+        }
+    }
+    (narrower + wider) / 2.0
 }
 
 /// The belts of one part of the year.
@@ -159,13 +181,23 @@ mod tests {
     }
 
     #[test]
-    fn a_planet_hardly_turning_has_one_cell_to_each_pole() {
+    fn the_tropical_cell_of_the_papers_standard_case_ends_where_its_figure_12_has_it() {
+        let papers_thermal_rossby_number = 0.121;
+        let edge_deg = degrees(libm::asin(cell_edge_latitude_sine(
+            papers_thermal_rossby_number,
+        )));
+        assert!((23.0..25.0).contains(&edge_deg), "{edge_deg}");
+    }
+
+    #[test]
+    fn a_planet_hardly_turning_has_one_cell_nearly_to_each_pole() {
         let slow = Orbit {
             day_s: 40.0 * Orbit::EARTH.day_s,
             ..Orbit::EARTH
         };
-        assert_eq!(tropical_cell_width_rad(&slow), FRAC_PI_2);
-        let belts = Belts::new(0.0, FRAC_PI_2);
+        let width_rad = tropical_cell_width_rad(&slow);
+        assert!(width_rad < FRAC_PI_2);
+        let belts = Belts::new(0.0, width_rad);
         for latitude_deg in [-80.0_f64, -40.0, 40.0, 80.0] {
             let air = belts.air(latitude_deg.to_radians());
             assert!(air.east_m_per_s < 0.0, "{latitude_deg}°: {air:?}");

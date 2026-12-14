@@ -751,7 +751,7 @@ are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
 | temperature at sea level | sunlight, year length | Budyko's energy balance of each place alone, solved exactly for its settled year: `C dT/dt = a S − (A + B T) − γ (T − planet mean)`, with North, Cahalan and Coakley 1981's `A` 203.3 W/m², `B` 2.09 W/m²/°C, `γ = 6 D` 3.894 W/m²/°C, `a = 0.681 − 0.202 P2(sin latitude)`, `C` 0.16 `B` years over land and 4.7 `B` years over sea |
 | sea about a cell | ground | the cells' sea spread 5° wide; a cell's year is the land's and the sea's mixed by it |
 | temperature at the ground | height | 6.5 °C colder a kilometre up |
-| tropical cell's width | day length | `√(5/3 · g H Δ) / (Ω a)`, Held and Hou 1980 by way of lecture notes, `H` 12 km, `Δ` 40/255, Earth's `g` and `a`: 21.6° for Earth |
+| tropical cell's width | day length | the root of Held and Hou 1980's equation 17 for `R = g H Δ_H / (Ω a)²`, with its standard case's `H` 8 km and `Δ_H` 1/3, Earth's `g` and `a`: 24.1° for Earth (worked out), 12.7° for a 12 hour day, 86.1° for a day of 40 |
 | belts | warmest latitude of each part | a rain belt following the warmest latitude up to half the cell's width; the cell's edge that width from it; a polar front halfway from there to the pole; trades, westerlies, polar easterlies |
 | rain | winds, temperature, sea | water carried down the wind on the climate grid for 60 days in steps of 6 hours: taken up over sea, rained faster where air rises, all of what the air cannot hold at the ground's temperature rained at once |
 | biome and root depth | the Köppen class of a cell's year | a table by class; root depths are Schenk and Jackson 2002's D95 by vegetation type |
@@ -859,8 +859,8 @@ default layout.
 
 | Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes |
 |---|---|---|---|---|---|---|---|---|---|
-| 128 | 2,313,182 | 0.2 | 165,283 | 172,441 | 13,080 | 962,531 | 979,485 | 8,259 | 9,970 |
-| 8,192 | 330,238,668 | 25.1 | 118,396,275 | 149,673,362 | 53,575,680 | 962,531 | 979,485 | 2,726,538 | 3,464,056 |
+| 128 | 2,313,139 | 0.2 | 165,283 | 172,441 | 13,080 | 962,531 | 979,658 | 8,165 | 9,841 |
+| 8,192 | 330,214,125 | 25.1 | 118,396,275 | 149,673,362 | 53,575,680 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
 
 - The climate is on 128 cells a face under both grounds, so its two fields are the same
   bytes. Each is 2,359,296 bytes before deflation and packs to 41 % of that: at 128 a face
@@ -876,17 +876,17 @@ measured 2026-12-14. The ground is 49.3 % land standing 935 m on average.
 | | Earth's orbit | No tilt | Tilt 45°, day 12 h |
 |---|---|---|---|
 | mean temperature at the ground, °C | 13.7 | 14.7 | 11.6 |
-| mean rain, mm/day | 1.73 | 1.97 | 1.33 |
+| mean rain, mm/day | 1.75 | 1.96 | 1.36 |
 | 45° to 60° north, coldest and warmest part, °C | −7.1, 11.9 | 1.9, 1.9 | −10.6, 23.2 |
-| 0° to 15° north, rain, mm/day | 3.24 | 4.18 | 1.65 |
-| 15° to 30° north, rain, mm/day | 1.18 | 0.73 | 1.04 |
-| land that is desert, % | 27.2 | 33.9 | 37.2 |
-| land that is rock and ice, % | 0.4 | 17.6 | 0.0 |
+| 0° to 15° north, rain, mm/day | 3.35 | 4.27 | 1.86 |
+| 15° to 30° north, rain, mm/day | 1.21 | 0.68 | 0.97 |
+| land that is desert, % | 27.7 | 35.0 | 34.9 |
+| land that is rock and ice, % | 0.4 | 17.9 | 0.0 |
 
 - The mean at sea level under Earth's orbit is 16.7 °C (worked out: a quarter of 1,361 W/m²
   × 0.700 absorbed, less 203.3, over 2.09), and the land's height takes 3.0 °C off it over
   the planet (worked out: 49.3 % × 935 m × 6.5 °C a kilometre).
-- The rain is all water the sea gave up, so 1.73 mm/day over the planet is 3.4 mm/day off
+- The rain is all water the sea gave up, so 1.75 mm/day over the planet is 3.5 mm/day off
   each part of its sea (worked out). Earth's 2.7 mm/day falls on a planet 71 % sea (both
   remembered, read in no source).
 - The two planets beside Earth's are at 256 cells a face, which the climate grid does not see.
