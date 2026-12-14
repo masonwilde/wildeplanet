@@ -724,17 +724,64 @@ one start of the year`).
 ### `test_planet`
 
 A planet for testing readers: noise over a sea at 0, the same strata under every cell but the
-soil, which only land has, and a `biome` and a `root_depth` field on the ground's grid, read off
-the land's height and modelling nothing. It writes no climate.
+soil, which only land has, under an orbit, with the climate the orbit and the ground give and
+the biome and root depth that climate grows.
 
 | Item | Does |
 |---|---|
 | `strata(under_sea: bool)` | the strata below, from the top down |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
-| `biome_at_elevation(solid_elevation_m)` | `None` under the sea; on land each of `Biome::ALL` in turn, 100 m of height each, and round again |
-| `root_depth_at_elevation_m(solid_elevation_m)` | `None` under the sea; on land 0.1 m deeper each 50 m of height, from 0 again after 2.9 m |
 | `planet(name, seed, radius_m, grid)` | the planet's ground as a `PlanetGround` |
-| `write(name, seed, radius_m, grid, to)` | a file of that ground, then `biome`, then `root_depth`, a block at a time, never holding the planet |
+| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
+| `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
+| `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
+| `.years(direction, elevation_m)` | the `koppen::Year` on ground that high and the one at sea level under it |
+| `.vegetation(direction, solid_elevation_m)` | `Vegetation { biome, root_depth_m }`, `None` under the sea |
+| `climate::FIRST_START_YEAR_FRACTION` | 0.0: the year's parts are counted from the northern winter solstice |
+
+`write` and `Climate::new` refuse an orbit the file refuses and a year of fewer than 10 days
+(`a year too few days long for a climate`).
+
+**The climate**, each step reading only those before it. Distances in the belts and the rain
+are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
+
+| Step | From | How |
+|---|---|---|
+| sunlight | tilt | the day's mean at the top of the air for a latitude and day, a circular orbit, a star of 1,361 W/m² |
+| temperature at sea level | sunlight, year length | Budyko's energy balance of each place alone, solved exactly for its settled year: `C dT/dt = a S − (A + B T) − γ (T − planet mean)`, with North, Cahalan and Coakley 1981's `A` 203.3 W/m², `B` 2.09 W/m²/°C, `γ = 6 D` 3.894 W/m²/°C, `a = 0.681 − 0.202 P2(sin latitude)`, `C` 0.16 `B` years over land and 4.7 `B` years over sea |
+| sea about a cell | ground | the cells' sea spread 5° wide; a cell's year is the land's and the sea's mixed by it |
+| temperature at the ground | height | 6.5 °C colder a kilometre up |
+| tropical cell's width | day length | `√(5/3 · g H Δ) / (Ω a)`, Held and Hou 1980 by way of lecture notes, `H` 12 km, `Δ` 40/255, Earth's `g` and `a`: 21.6° for Earth |
+| belts | warmest latitude of each part | a rain belt following the warmest latitude up to half the cell's width; the cell's edge that width from it; a polar front halfway from there to the pole; trades, westerlies, polar easterlies |
+| rain | winds, temperature, sea | water carried down the wind on the climate grid for 60 days in steps of 6 hours: taken up over sea, rained faster where air rises, all of what the air cannot hold at the ground's temperature rained at once |
+| biome and root depth | the Köppen class of a cell's year | a table by class; root depths are Schenk and Jackson 2002's D95 by vegetation type |
+
+- Guesses, each a named constant: 3 days for sea to fill the air, 10 days for full still air
+  to rain out, 4 times as fast where air rises most, half of land's rain returned to the air,
+  the winds' speeds, the 5° of sea about a cell, the polar front's place and strength, the
+  rain belt's reach, 2 km for the height water vapour thins over.
+- The table from class to biome is this crate's own. `mangroves` and `flooded grasslands and
+  savannas` are never written. `ET` ground whose year at sea level is not polar is `montane
+  grasslands and shrublands`.
+- Not modelled: more than one tropical cell a side, ocean currents, ice turning sunlight away.
+
+| Köppen class | Biome | Root depth, m |
+|---|---|---|
+| `Af`, `Am` | tropical and subtropical moist broadleaf forests | 0.91 |
+| `Aw` | tropical and subtropical grasslands, savannas and shrublands | 0.94 |
+| `BWh`, `BWk` | deserts and xeric shrublands | 1.12 |
+| `BSh` | tropical and subtropical grasslands, savannas and shrublands | 1.44 |
+| `BSk` | temperate grasslands, savannas and shrublands | 1.20 |
+| `Csa`, `Csb`, `Csc` | mediterranean forests, woodlands and scrub | 1.71 |
+| `Cwa` | tropical and subtropical dry broadleaf forests | 0.95 |
+| `Cwb` | tropical and subtropical coniferous forests | 1.21 |
+| `Cwc`, and `ET` by height alone | montane grasslands and shrublands | 0.40 |
+| `Cfa` | temperate broadleaf and mixed forests | 1.21 |
+| `Cfb`, `Dwa`, `Dwb`, `Dfa`, `Dfb` | temperate broadleaf and mixed forests | 1.04 |
+| `Cfc`, `Dsa`, `Dsb` | temperate conifer forests | 1.04 |
+| `Dsc`, `Dsd`, `Dwc`, `Dwd`, `Dfc`, `Dfd` | boreal forests or taiga | 0.58 |
+| `ET` | tundra | 0.29 |
+| `EF` | rock and ice | 0.00 |
 
 Recorded traits: `stony` and `carbon`. No bend, wear or strain.
 
@@ -763,11 +810,19 @@ and the ground's bytes by surface and band.
 | `--radius-m <m>` | |
 | `--cells <n>`, cells a face side | 128 |
 | `--out <dir>` | `.tmp/planets` |
+| `--tilt-deg <degrees>` | 23.44 |
+| `--day-hours <hours>` | 24 |
+| `--year-days <days of 24 hours>` | 365.25 |
 
 **`test_planet_passes`** times what writing the test planet is made of, each into nothing:
 every cell's elevation alone, a field of one value, that field with the elevations worked out
-and thrown away, the biome field, the root depth field and the whole file. `--seed <n>` (1),
-`--radius-m <m>` (166886), `--cells <n>` (8192).
+and thrown away, the climate under Earth's orbit, the biome field, the root depth field and the
+whole file. `--seed <n>` (1), `--radius-m <m>` (166886), `--cells <n>` (8192).
+
+**`climate_summary <planet.wp>`** prints a planet's climate for reading by eye: its orbit, the
+land's share and mean height of a ground up to 1,024 cells a face, the mean temperature and rain
+of the planet and of each 15° of latitude, the share of the climate grid in each Köppen group,
+and the land's share in each biome with its mean root depth.
 
 **`block_sizes`** rewrites a planet in memory with each block side and prints, for each, the bytes
 of its surfaces and two bands, the file's bytes, and the time to read a block to the surface, the
@@ -799,26 +854,66 @@ to full depth.
 
 ### Test planet files
 
-Measured 2026-12-12 on 32 threads with `test_planet`, seed 1, radius 166,886 m, default layout.
+Measured 2026-12-14 on 32 threads with `test_planet`, seed 1, radius 166,886 m, Earth's orbit,
+default layout.
 
-| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `biome`, bytes | `root_depth`, bytes |
-|---|---|---|---|---|---|---|---|
-| 128 | 406,744 | under 0.1 | 165,283 | 172,441 | 13,080 | 19,725 | 34,360 |
-| 8,192 | 335,562,489 | 24.8 | 118,396,275 | 149,673,362 | 53,575,680 | 4,880,385 | 8,483,386 |
+| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes |
+|---|---|---|---|---|---|---|---|---|---|
+| 128 | 2,313,182 | 0.2 | 165,283 | 172,441 | 13,080 | 962,531 | 979,485 | 8,259 | 9,970 |
+| 8,192 | 330,238,668 | 25.1 | 118,396,275 | 149,673,362 | 53,575,680 | 962,531 | 979,485 | 2,726,538 | 3,464,056 |
 
-- The 8,192 row was measured before the biomes took their full names, which lengthened the
-  directory: the 128 file grew 36 bytes by it and its sections not at all.
-- At 8,192 a face a block of `biome` averages 50 bytes and one of `root_depth` 86 (worked out,
+- The climate is on 128 cells a face under both grounds, so its two fields are the same
+  bytes. Each is 2,359,296 bytes before deflation and packs to 41 % of that: at 128 a face
+  the climate is 84 % of the file (worked out).
+- At 8,192 a face a block of `biome` averages 28 bytes and one of `root_depth` 35 (worked out,
   over 98,304 blocks).
-- At 8,192 a face the file is 553,401 bytes more than its sections, the header and the
-  deflated directory (worked out). The directory's lists are 786,432 bytes a field and
-  2,359,296 for the ground before deflation.
-- Each field is a pass of its own over the noise. The passes are timed apart below.
+- The biome and the root depth are each a pass of their own over the noise and the climate.
+  The passes are timed apart below.
+
+**The climate of that planet**, read with `climate_summary` from the file at 512 cells a face,
+measured 2026-12-14. The ground is 49.3 % land standing 935 m on average.
+
+| | Earth's orbit | No tilt | Tilt 45°, day 12 h |
+|---|---|---|---|
+| mean temperature at the ground, °C | 13.7 | 14.7 | 11.6 |
+| mean rain, mm/day | 1.73 | 1.97 | 1.33 |
+| 45° to 60° north, coldest and warmest part, °C | −7.1, 11.9 | 1.9, 1.9 | −10.6, 23.2 |
+| 0° to 15° north, rain, mm/day | 3.24 | 4.18 | 1.65 |
+| 15° to 30° north, rain, mm/day | 1.18 | 0.73 | 1.04 |
+| land that is desert, % | 27.2 | 33.9 | 37.2 |
+| land that is rock and ice, % | 0.4 | 17.6 | 0.0 |
+
+- The mean at sea level under Earth's orbit is 16.7 °C (worked out: a quarter of 1,361 W/m²
+  × 0.700 absorbed, less 203.3, over 2.09), and the land's height takes 3.0 °C off it over
+  the planet (worked out: 49.3 % × 935 m × 6.5 °C a kilometre).
+- The rain is all water the sea gave up, so 1.73 mm/day over the planet is 3.4 mm/day off
+  each part of its sea (worked out). Earth's 2.7 mm/day falls on a planet 71 % sea (both
+  remembered, read in no source).
+- The two planets beside Earth's are at 256 cells a face, which the climate grid does not see.
 
 ### Test planet passes
 
-Measured 2026-12-13 on 32 threads with `test_planet_passes` at 8,192 cells a face, three runs,
-nothing written to disk. The machine carried other work, a load of about 5.
+Measured 2026-12-14 on 32 threads with `test_planet_passes` at 8,192 cells a face, one run,
+nothing written to disk.
+
+| Pass | Seconds |
+|---|---|
+| every cell's elevation, the work shared out once among the threads | 2.92 |
+| a field of one value | 0.23 |
+| a field of one value, the elevations worked out and thrown away | 3.27 |
+| the climate | 0.13 |
+| the biome field | 5.99 |
+| the root depth field | 6.23 |
+| the whole file | 26.27 |
+
+- Reading a cell's climate and classing it adds 2.7 to 3.0 s to a field's pass over the
+  elevations alone (worked out), where 2 to 4 s was guessed.
+- The climate itself, on its own grid, is 0.13 s.
+- The writer's batches add 0.1 s to the elevations in this run (3.27 against 2.92 + 0.23),
+  where the runs under load below had 0.9 s.
+
+Before the climate, measured 2026-12-13 with the biome and the root depth read off the land's
+height, three runs. The machine carried other work, a load of about 5.
 
 | Pass | Seconds, least to most |
 |---|---|
@@ -835,7 +930,7 @@ nothing written to disk. The machine carried other work, a load of about 5.
 - Deflating a field's true values costs nothing that shows: the biome field took no longer
   than the field of one value with the elevations worked out.
 - The ground's pass is what is left of the whole file, 14.3 to 18.2 s (worked out).
-- The whole file into nothing took as long as the 24.8 s to disk above, so the disk is not
+- The whole file into nothing took as long as the 24.8 s it then took to disk, so the disk is not
   what the time goes to. Why it varies by 5 s between runs was not found; the machine's other
   work is a guess.
 - Before the fields, the ground alone at 16,384 a face: 973,806,157 bytes in 50.4 s, surface

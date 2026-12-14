@@ -1,8 +1,8 @@
 //! Times what writing the test planet is made of, each alone and into nothing, so no disk is in
 //! the times: working out every cell's elevation, a field of one value (what cutting, deflating
 //! and listing blocks costs with nothing to work out), the same field with every elevation
-//! worked out and thrown away (what the writer's batches add to the elevations), the biome
-//! field, the root depth field, and the whole file.
+//! worked out and thrown away (what the writer's batches add to the elevations), the climate
+//! under Earth's orbit, the biome field, the root depth field, and the whole file.
 //!
 //! `--seed <n>` what the ground's noise reads, 1 unless said.
 //! `--radius-m <m>` the planet's radius, 166886 unless said.
@@ -15,9 +15,11 @@ use wildeplanet_format::biome;
 use wildeplanet_format::blocks::{BlockId, BlockLayout};
 use wildeplanet_format::cube::CubeGrid;
 use wildeplanet_format::field::{FieldDescription, StoredType, Values};
+use wildeplanet_format::orbit::Orbit;
 use wildeplanet_format::planet::{Header, PlanetWriter};
 use wildeplanet_format::root_depth;
 use wildeplanet_format::test_planet;
+use wildeplanet_format::test_planet::climate::Climate;
 
 const NAME: &str = "test";
 
@@ -119,10 +121,24 @@ fn main() -> io::Result<()> {
     })?;
     println!("a field of one value, the elevations worked out: {one_value_with_elevations_s:.2} s");
 
+    let began = Instant::now();
+    let climate = Climate::new(seed, &Orbit::EARTH, grid)?;
+    println!("the climate: {:.2} s", began.elapsed().as_secs_f64());
+
+    let block_vegetation = |block: BlockId| {
+        block_layout.block_cells(block).map(move |(row, column)| {
+            let direction = grid.sample_direction(block.face, row, column);
+            (direction, test_planet::solid_elevation_m(direction, seed))
+        })
+    };
+    let climate = &climate;
     let biome_s = time_field(&header, biome::description(grid), |block| {
         Values::U8(
-            block_solid_elevations_m(block_layout, block, seed)
-                .map(|solid_m| biome::stored_number(test_planet::biome_at_elevation(solid_m)))
+            block_vegetation(block)
+                .map(|(direction, solid_m)| {
+                    let grown = climate.vegetation(direction, solid_m);
+                    biome::stored_number(grown.map(|grown| grown.biome))
+                })
                 .collect(),
         )
     })?;
@@ -130,9 +146,10 @@ fn main() -> io::Result<()> {
 
     let root_depth_s = time_field(&header, root_depth::description(grid), |block| {
         Values::U16(
-            block_solid_elevations_m(block_layout, block, seed)
-                .map(|solid_m| {
-                    root_depth::stored_number(test_planet::root_depth_at_elevation_m(solid_m))
+            block_vegetation(block)
+                .map(|(direction, solid_m)| {
+                    let grown = climate.vegetation(direction, solid_m);
+                    root_depth::stored_number(grown.map(|grown| grown.root_depth_m))
                 })
                 .collect(),
         )
@@ -140,7 +157,7 @@ fn main() -> io::Result<()> {
     println!("the root depth field: {root_depth_s:.2} s");
 
     let began = Instant::now();
-    test_planet::write(NAME, seed, radius_m, grid, io::sink())?;
+    test_planet::write(NAME, seed, radius_m, grid, &Orbit::EARTH, io::sink())?;
     println!("the whole file: {:.2} s", began.elapsed().as_secs_f64());
     Ok(())
 }

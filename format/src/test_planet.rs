@@ -1,13 +1,16 @@
 //! A planet made to test what reads a `.wp` file and not to be played on: noisy ground over a
 //! sea at nought, the same few strata under every sample, with a soil where the ground is
-//! land, and a biome and a root depth read off the land's height. Nothing in it comes from a
-//! model of a planet.
+//! land, under an orbit, with the climate that orbit and ground give ([`climate`]) and the
+//! biome and root depth that climate grows. Its ground comes from no model of a planet.
+
+pub mod climate;
 
 use std::io::{self, Write};
 
 use glam::DVec3;
 
-use crate::biome::{self, Biome};
+use self::climate::Climate;
+use crate::biome;
 use crate::blocks::{BlockId, BlockLayout};
 use crate::columns::{ColumnState, RecordedTraits, Stratum, Traits};
 use crate::cube::{CubeGrid, Face};
@@ -15,6 +18,7 @@ use crate::field::Values;
 use crate::ground::{Block, GroundLayout};
 use crate::material::{Event, Form, Material, Setting};
 use crate::noise;
+use crate::orbit::Orbit;
 use crate::planet::{Header, PlanetWriter};
 use crate::planet_ground::{PlanetGround, cover_with_sea, is_under_sea};
 use crate::root_depth;
@@ -37,18 +41,6 @@ const NOISE_BASE_FREQUENCY: f64 = 2.0;
 
 /// How many times as strong each layer of noise is as the one before it.
 const NOISE_GAIN: f64 = 0.5;
-
-/// How much height each biome takes before the next begins.
-const BIOME_HEIGHT_SPAN_M: i16 = 100;
-
-/// How much height the roots keep one depth over.
-const ROOT_DEPTH_HEIGHT_SPAN_M: i16 = 50;
-
-/// How much deeper the roots reach each span of height.
-const ROOT_DEPTH_INCREMENT_M: f64 = 0.1;
-
-/// How many spans of height the roots deepen over before they begin from nought again.
-const ROOT_DEPTH_INCREMENT_COUNT: i16 = 30;
 
 /// The strata under the ground from the top down: a soil weathered from the bed under it
 /// unless the ground lies under the sea, two beds laid in a sea, the lower one folded since,
@@ -155,47 +147,30 @@ pub fn planet(name: &str, seed: u32, radius_m: u32, grid: CubeGrid) -> PlanetGro
     .expect("the elevations fill the grid")
 }
 
-/// The biome of ground standing this high, none under the sea: every biome in turn, a span of
-/// height each, and round again.
-pub fn biome_at_elevation(solid_elevation_m: i16) -> Option<Biome> {
-    if is_under_sea(solid_elevation_m) {
-        return None;
-    }
-    let span = (solid_elevation_m / BIOME_HEIGHT_SPAN_M) as usize;
-    Some(Biome::ALL[span % Biome::ALL.len()])
-}
-
-/// How deep roots reach under ground standing this high, none under the sea: an increment
-/// deeper each span of height, and from nought again after the deepest.
-pub fn root_depth_at_elevation_m(solid_elevation_m: i16) -> Option<f64> {
-    if is_under_sea(solid_elevation_m) {
-        return None;
-    }
-    let increments = (solid_elevation_m / ROOT_DEPTH_HEIGHT_SPAN_M) % ROOT_DEPTH_INCREMENT_COUNT;
-    Some(f64::from(increments) * ROOT_DEPTH_INCREMENT_M)
-}
-
-/// How high the solid ground stands at each of a block's cells, in the block's order.
+/// The direction to each of a block's cells and how high the solid ground stands there, in
+/// the block's order.
 fn block_solid_elevations_m(
     block_layout: BlockLayout,
     block: BlockId,
     seed: u32,
-) -> impl Iterator<Item = i16> {
+) -> impl Iterator<Item = (DVec3, i16)> {
     block_layout.block_cells(block).map(move |(row, column)| {
         let direction = block_layout.grid.sample_direction(block.face, row, column);
-        solid_elevation_m(direction, seed)
+        (direction, solid_elevation_m(direction, seed))
     })
 }
 
-/// Writes the ground [`planet`] holds, then a [`biome_at_elevation`] and a
-/// [`root_depth_at_elevation_m`] for each of its cells, holding only the blocks being deflated
-/// and never the whole planet, so a grid too wide for memory can be written, up to the blocks a
-/// directory lists ([`GroundLayout::new`]).
+/// Writes the orbit, the ground [`planet`] holds, the [`Climate`] of the two as a
+/// `temperature` and a `rain`, and the `biome` and `root_depth` that climate grows on each of
+/// the ground's cells. It holds the climate and the blocks being deflated and never the whole
+/// planet, so a grid too wide for memory can be written, up to the blocks a directory lists
+/// ([`GroundLayout::new`]). Refuses an orbit [`Climate::new`] refuses.
 pub fn write(
     name: &str,
     seed: u32,
     radius_m: u32,
     grid: CubeGrid,
+    orbit: &Orbit,
     to: impl Write,
 ) -> io::Result<()> {
     let header = Header {
@@ -203,14 +178,16 @@ pub fn write(
         seed,
         radius_m,
     };
+    let climate = Climate::new(seed, orbit, grid)?;
     let layout = GroundLayout::new(grid, RECORDED_TRAITS);
     let block_layout = layout.blocks;
     let mut writer = PlanetWriter::begin(to, &header)?;
+    writer.write_orbit(orbit)?;
     let mut ground = writer.begin_ground(layout)?;
     let (land_strata, seabed_strata) = (strata(false), strata(true));
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         let mut column = Vec::with_capacity(land_strata.len() + 1);
-        for solid_m in block_solid_elevations_m(block_layout, id, seed) {
+        for (_, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
             column.clear();
             column.extend_from_slice(if is_under_sea(solid_m) {
                 &seabed_strata
@@ -224,11 +201,18 @@ pub fn write(
     })?;
     ground.finish()?;
 
+    writer.write_field(&climate.temperature_field()?)?;
+    writer.write_field(&climate.rain_field()?)?;
+
+    let block_vegetation = |block: BlockId| {
+        block_solid_elevations_m(block_layout, block, seed)
+            .map(|(direction, solid_m)| climate.vegetation(direction, solid_m))
+    };
     let mut biome_writer = writer.begin_field(biome::description(grid))?;
     biome_writer.write_every_block(|block| {
         Ok(Values::U8(
-            block_solid_elevations_m(block_layout, block, seed)
-                .map(|solid_m| biome::stored_number(biome_at_elevation(solid_m)))
+            block_vegetation(block)
+                .map(|vegetation| biome::stored_number(vegetation.map(|grown| grown.biome)))
                 .collect(),
         ))
     })?;
@@ -237,8 +221,10 @@ pub fn write(
     let mut root_depth_writer = writer.begin_field(root_depth::description(grid))?;
     root_depth_writer.write_every_block(|block| {
         Ok(Values::U16(
-            block_solid_elevations_m(block_layout, block, seed)
-                .map(|solid_m| root_depth::stored_number(root_depth_at_elevation_m(solid_m)))
+            block_vegetation(block)
+                .map(|vegetation| {
+                    root_depth::stored_number(vegetation.map(|grown| grown.root_depth_m))
+                })
                 .collect(),
         ))
     })?;
@@ -253,6 +239,7 @@ mod tests {
 
     use super::*;
     use crate::biome::BiomeNumbers;
+    use crate::climate::{koppen, rain, temperature};
     use crate::field::tests::assert_within_half_scale;
     use crate::planet::PlanetReader;
 
@@ -307,7 +294,7 @@ mod tests {
 
     fn test_planet_file(grid: CubeGrid) -> Cursor<Vec<u8>> {
         let mut file = Vec::new();
-        write("Test", SEED, RADIUS_M, grid, &mut file).unwrap();
+        write("Test", SEED, RADIUS_M, grid, &Orbit::EARTH, &mut file).unwrap();
         Cursor::new(file)
     }
 
@@ -322,63 +309,70 @@ mod tests {
     }
 
     #[test]
-    fn the_land_has_a_biome_and_a_root_depth_by_its_height_and_the_sea_has_neither() {
-        let grid = CubeGrid::new(128);
+    fn the_land_has_the_biome_and_root_depth_its_climate_grows_and_the_sea_has_neither() {
+        let grid = CubeGrid::new(64);
+        let climate = Climate::new(SEED, &Orbit::EARTH, grid).unwrap();
         let mut reader = PlanetReader::open(test_planet_file(grid)).unwrap();
         let biome_field = reader.read_field(biome::NAME).unwrap().unwrap();
         let root_depth_field = reader.read_field(root_depth::NAME).unwrap().unwrap();
         let biome_numbers = BiomeNumbers::new(biome_field.description());
         let mut biomes_seen = BTreeSet::new();
-        let mut root_depths_seen = BTreeSet::new();
         for (sample, direction) in sample_directions(grid).enumerate() {
             let solid_m = solid_elevation_m(direction, SEED);
+            let grown = climate.vegetation(direction, solid_m);
             let biome_number = biome_field.values().stored_number(sample) as u8;
             let depth_m = root_depth_field.value(0, sample);
+            assert_eq!(grown.is_none(), is_under_sea(solid_m), "sample {sample}");
             assert_eq!(
                 biome_numbers.biome(biome_number),
-                biome_at_elevation(solid_m),
+                grown.map(|grown| grown.biome),
                 "sample {sample}"
             );
-            assert_eq!(depth_m.is_none(), is_under_sea(solid_m), "sample {sample}");
-            if let (Some(depth_m), Some(written_m)) = (depth_m, root_depth_at_elevation_m(solid_m))
-            {
-                assert_within_half_scale(depth_m, written_m, root_depth::SCALE_M);
+            assert_eq!(depth_m.is_none(), grown.is_none(), "sample {sample}");
+            if let (Some(depth_m), Some(grown)) = (depth_m, grown) {
+                assert_within_half_scale(depth_m, grown.root_depth_m, root_depth::SCALE_M);
                 biomes_seen.insert(biome_number);
-                root_depths_seen.insert(root_depth::stored_number(Some(depth_m)));
             }
         }
         assert!(
-            biomes_seen.len() > 1 && root_depths_seen.len() > 1,
-            "{} biomes and {} root depths on the land",
-            biomes_seen.len(),
-            root_depths_seen.len()
+            biomes_seen.len() > 3,
+            "{} biomes on the land",
+            biomes_seen.len()
         );
     }
 
     #[test]
-    fn height_gives_each_biome_and_each_root_depth_its_span_and_begins_again() {
-        assert_eq!(biome_at_elevation(-1), None);
-        assert_eq!(root_depth_at_elevation_m(-1), None);
-        assert_eq!(biome_at_elevation(0), Some(Biome::ALL[0]));
-        assert_eq!(
-            biome_at_elevation(BIOME_HEIGHT_SPAN_M - 1),
-            Some(Biome::ALL[0])
+    fn the_file_says_its_orbit_and_a_year_of_temperature_and_rain_that_class_every_cell() {
+        let grid = CubeGrid::new(32);
+        let mut reader = PlanetReader::open(test_planet_file(grid)).unwrap();
+        assert_eq!(reader.orbit().unwrap(), Some(Orbit::EARTH));
+        let temperature_year = reader.read_field(temperature::NAME).unwrap().unwrap();
+        let rain_year = reader.read_field(rain::NAME).unwrap().unwrap();
+        let classes = koppen::classes(&temperature_year, &rain_year).unwrap();
+        assert_eq!(classes.len(), grid.sample_count());
+        let groups: BTreeSet<_> = classes
+            .iter()
+            .map(|class| format!("{:?}", class.expect("every cell has a climate").group()))
+            .collect();
+        assert!(groups.len() > 2, "only {groups:?}");
+    }
+
+    #[test]
+    fn a_year_of_too_few_days_is_refused_before_anything_is_written() {
+        let few_days = Orbit {
+            year_s: 5.0 * Orbit::EARTH.day_s,
+            ..Orbit::EARTH
+        };
+        let mut file = Vec::new();
+        let written = write(
+            "Test",
+            SEED,
+            RADIUS_M,
+            CubeGrid::new(8),
+            &few_days,
+            &mut file,
         );
-        assert_eq!(biome_at_elevation(BIOME_HEIGHT_SPAN_M), Some(Biome::ALL[1]));
-        let biome_count = Biome::ALL.len() as i16;
-        assert_eq!(
-            biome_at_elevation(BIOME_HEIGHT_SPAN_M * biome_count),
-            Some(Biome::ALL[0])
-        );
-        assert_eq!(root_depth_at_elevation_m(0), Some(0.0));
-        assert_eq!(
-            root_depth_at_elevation_m(ROOT_DEPTH_HEIGHT_SPAN_M),
-            Some(ROOT_DEPTH_INCREMENT_M)
-        );
-        assert_eq!(
-            root_depth_at_elevation_m(ROOT_DEPTH_HEIGHT_SPAN_M * ROOT_DEPTH_INCREMENT_COUNT),
-            Some(0.0)
-        );
+        assert!(written.is_err() && file.is_empty());
     }
 
     #[test]
