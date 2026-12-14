@@ -3,14 +3,11 @@
 //! and listing blocks costs with nothing to work out), the same field with every elevation
 //! worked out and thrown away (what the writer's batches add to the elevations), the climate
 //! under Earth's orbit, the biome field, the root depth field, and the whole file.
-//!
-//! `--seed <n>` what the ground's noise reads, 1 unless said.
-//! `--radius-m <m>` the planet's radius, 166886 unless said.
-//! `--cells <n>` cells a face side, 8192 unless said.
 
 use std::io;
 use std::time::Instant;
 
+use clap::Parser;
 use wildeplanet_format::biome;
 use wildeplanet_format::blocks::{BlockId, BlockLayout};
 use wildeplanet_format::cube::CubeGrid;
@@ -22,6 +19,20 @@ use wildeplanet_format::test_planet;
 use wildeplanet_format::test_planet::climate::Climate;
 
 const NAME: &str = "test";
+
+/// Times what writing the test planet is made of, each alone and into nothing.
+#[derive(Parser)]
+struct Args {
+    /// What the ground's noise reads.
+    #[arg(long, default_value_t = 1)]
+    seed: u32,
+    /// The planet's radius in metres.
+    #[arg(long, default_value_t = 166_886)]
+    radius_m: u32,
+    /// Cells a face side.
+    #[arg(long, default_value_t = 8_192)]
+    cells: u32,
+}
 
 fn block_solid_elevations_m(
     block_layout: BlockLayout,
@@ -77,19 +88,11 @@ fn time_field(
 }
 
 fn main() -> io::Result<()> {
-    let (mut seed, mut radius_m, mut cells) = (1u32, 166_886u32, 8_192u32);
-    let mut args = std::env::args().skip(1);
-    while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .unwrap_or_else(|| panic!("{flag} wants a value"));
-        match flag.as_str() {
-            "--seed" => seed = value.parse().expect("--seed wants a whole number"),
-            "--radius-m" => radius_m = value.parse().expect("--radius-m wants a whole number"),
-            "--cells" => cells = value.parse().expect("--cells wants a whole number"),
-            other => panic!("no flag {other}"),
-        }
-    }
+    let Args {
+        seed,
+        radius_m,
+        cells,
+    } = Args::parse();
     let grid = CubeGrid::new(cells);
     let block_layout = BlockLayout::new(grid);
     let header = Header {

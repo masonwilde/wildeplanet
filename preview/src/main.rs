@@ -3,12 +3,6 @@
 //! The page is one file with everything in it and opens from disk.
 //!
 //! It holds the planet's whole ground, so it is for planets up to about 1,024 cells a face.
-//!
-//! `globe_page <planet.wp> --out <page.html> [--cells <n>]`
-//!
-//! `--out <page.html>` where the page goes, the planet's path with `.html` unless said.
-//! `--cells <n>` cells a face side the globe is drawn with, 512 unless said, and never more
-//! than the planet has.
 
 mod globe;
 mod layer;
@@ -18,13 +12,25 @@ use std::fs;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 
+use clap::Parser;
 use wildeplanet_format::field::Field;
 use wildeplanet_format::planet::{PlanetReader, SectionKind};
 use wildeplanet_format::planet_ground::PlanetGround;
 
 use crate::globe::Globe;
 
-const DEFAULT_CELLS_PER_SIDE: u32 = 512;
+/// Writes a page showing a planet as a globe to spin and zoom.
+#[derive(Parser)]
+struct Args {
+    /// The planet file to show.
+    planet: PathBuf,
+    /// Where the page goes, the planet's path with `.html` unless said.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Cells a face side the globe is drawn with, never more than the planet has.
+    #[arg(long, default_value_t = 512)]
+    cells: u32,
+}
 
 fn fields(path: &PathBuf) -> io::Result<Vec<Field>> {
     let mut planet = PlanetReader::open(BufReader::new(fs::File::open(path)?))?;
@@ -42,22 +48,12 @@ fn fields(path: &PathBuf) -> io::Result<Vec<Field>> {
 }
 
 fn main() -> io::Result<()> {
-    let mut args = std::env::args().skip(1);
-    let planet_path = PathBuf::from(args.next().expect("globe_page wants a planet file"));
-    let (mut out, mut cells_per_side) =
-        (planet_path.with_extension("html"), DEFAULT_CELLS_PER_SIDE);
-    while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .unwrap_or_else(|| panic!("{flag} wants a value"));
-        match flag.as_str() {
-            "--out" => out = PathBuf::from(value),
-            "--cells" => cells_per_side = value.parse().expect("--cells wants a whole number"),
-            other => panic!("no flag {other}"),
-        }
-    }
-    let ground = PlanetGround::read(BufReader::new(fs::File::open(&planet_path)?))?;
-    let globe = Globe::new(&ground, &fields(&planet_path)?, cells_per_side);
+    let args = Args::parse();
+    let out = args
+        .out
+        .unwrap_or_else(|| args.planet.with_extension("html"));
+    let ground = PlanetGround::read(BufReader::new(fs::File::open(&args.planet)?))?;
+    let globe = Globe::new(&ground, &fields(&args.planet)?, args.cells);
     let page = page::page(&ground.header, &globe)?;
     fs::write(&out, &page)?;
     println!(

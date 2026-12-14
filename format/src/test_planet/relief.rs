@@ -76,8 +76,12 @@ pub(super) fn layers(direction: DVec3, seed: u32, radius_m: f64) -> impl Iterato
 
 /// The height of the ground's first few layers alone, the widest, in metres over nought.
 pub(super) fn broad_elevation_m(direction: DVec3, seed: u32, layer_count: u32) -> f64 {
-    let whole_strength: f64 = (0..NOISE_OCTAVES).map(|octave| NOISE_GAIN.powi(octave as i32)).sum();
-    let broad_strength: f64 = (0..layer_count).map(|octave| NOISE_GAIN.powi(octave as i32)).sum();
+    let whole_strength: f64 = (0..NOISE_OCTAVES)
+        .map(|octave| NOISE_GAIN.powi(octave as i32))
+        .sum();
+    let broad_strength: f64 = (0..layer_count)
+        .map(|octave| NOISE_GAIN.powi(octave as i32))
+        .sum();
     RELIEF_M * broad_strength / whole_strength
         * noise::fractal_noise(
             direction,
@@ -133,15 +137,18 @@ mod tests {
             for along in [east, north] {
                 let ahead = (direction + along * (walk_m / RADIUS_M)).normalize();
                 let behind = (direction - along * (walk_m / RADIUS_M)).normalize();
-                let rise = (unrounded_elevation_m(ahead) - unrounded_elevation_m(behind))
-                    / (2.0 * walk_m);
+                let rise =
+                    (unrounded_elevation_m(ahead) - unrounded_elevation_m(behind)) / (2.0 * walk_m);
                 assert!(
                     (slope.dot(along) - rise).abs() < 1e-6 * (1.0 + rise.abs()),
                     "{} against {rise}",
                     slope.dot(along)
                 );
             }
-            assert!(slope.dot(direction).abs() < 1e-12, "a slope out of the ground");
+            assert!(
+                slope.dot(direction).abs() < 1e-12,
+                "a slope out of the ground"
+            );
         }
     }
 
@@ -175,6 +182,10 @@ mod tests {
             .collect();
         assert_eq!(wavelengths_m.len(), NOISE_OCTAVES as usize);
         assert_eq!(wavelengths_m[0], RADIUS_M);
-        assert!(wavelengths_m.windows(2).all(|pair| pair[1] == pair[0] / 2.0));
+        assert!(
+            wavelengths_m
+                .windows(2)
+                .all(|pair| pair[1] == pair[0] / 2.0)
+        );
     }
 }

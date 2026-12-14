@@ -12,3 +12,7 @@ glam = "=0.32.1"
 # The cube map's trigonometry in Rust rather than the platform's, so a place lands in the same cell on
 # every machine.
 libm = "0.2"
+
+# For the examples' arguments. Nothing that depends on this crate builds it.
+[dev-dependencies]
+clap = { version = "4", features = ["derive"] }

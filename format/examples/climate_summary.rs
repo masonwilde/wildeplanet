@@ -2,14 +2,14 @@
 //! ground of up to 1,024 cells a face is land and how high it stands, the mean temperature
 //! and rain of the planet and of each belt of latitude, the share of the climate grid in each
 //! Köppen-Geiger group, and the share of the land in each biome with its mean root depth.
-//!
-//! `climate_summary <planet.wp>`
 
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 use std::fs;
 use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
 
+use clap::Parser;
 use wildeplanet_format::biome::{self, BiomeNumbers};
 use wildeplanet_format::climate::koppen::{self, Class, Group};
 use wildeplanet_format::climate::{YEAR_PART_COUNT, rain, temperature};
@@ -25,6 +25,13 @@ const BELT_DEGREES: f64 = 15.0;
 
 /// The widest ground that is read whole to say how much of it is land.
 const MAX_WHOLE_GROUND_CELLS_PER_SIDE: u32 = 1_024;
+
+/// Prints what a planet's climate comes to: its orbit, land, temperature, rain and biomes.
+#[derive(Parser)]
+struct Args {
+    /// The planet file to read.
+    planet: PathBuf,
+}
 
 /// A weighted mean being summed.
 #[derive(Clone, Copy, Default)]
@@ -153,7 +160,7 @@ fn print_vegetation(biome_field: &Field, root_depth_field: Option<&Field>) {
 }
 
 /// Prints how much of the planet is land and how high it stands, the ground held whole.
-fn print_ground(path: &str) -> io::Result<()> {
+fn print_ground(path: &Path) -> io::Result<()> {
     let ground = PlanetGround::read(BufReader::new(fs::File::open(path)?))?;
     let (mut land, mut whole) = (Mean::default(), 0.0);
     for (sample, _, solid_angle) in cells(ground.grid()) {
@@ -172,9 +179,7 @@ fn print_ground(path: &str) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let path = std::env::args()
-        .nth(1)
-        .expect("climate_summary <planet.wp>");
+    let path = Args::parse().planet;
     let mut planet = PlanetReader::open(BufReader::new(fs::File::open(&path)?))?;
     let ground_cells_per_side = GroundReader::open(fs::File::open(&path)?)?
         .layout()

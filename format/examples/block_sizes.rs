@@ -1,24 +1,33 @@
 //! Measures what cutting a planet's ground into blocks of each side costs: the planet is
 //! written again with blocks of that side, in memory, and the bytes its surfaces and its bands
 //! take and the time one block takes to read down to each depth are printed.
-//!
-//! `block_sizes <planet.wp> [--first-band-depth-m <m>] [--sides <n,n,...>]`
-//!
-//! The ground is cut into two bands at the first band's depth, `DEFAULT_FIRST_BAND_DEPTH_M`
-//! unless said. The sides are every power of two from 8 up to the face's side or
-//! `MAX_BLOCK_SIDE` unless said.
 
 use std::fs;
 use std::io::BufReader;
+use std::path::PathBuf;
 use std::time::Instant;
 
+use clap::Parser;
 use wildeplanet_format::blocks::MAX_BLOCK_SIDE;
 use wildeplanet_format::ground::{DEFAULT_FIRST_BAND_DEPTH_M, Depth, GroundLayout, GroundReader};
 use wildeplanet_format::planet_ground::PlanetGround;
 
-const USAGE: &str = "block_sizes <planet.wp> [--first-band-depth-m <m>] [--sides <n,n,...>]";
 const MIN_SIDE: u32 = 8;
 const MS_PER_S: f64 = 1_000.0;
+
+/// Measures what cutting a planet's ground into blocks of each side costs.
+#[derive(Parser)]
+struct Args {
+    /// The planet file to cut.
+    planet: PathBuf,
+    /// How deep the first of the ground's two bands reaches, in metres.
+    #[arg(long, default_value_t = DEFAULT_FIRST_BAND_DEPTH_M)]
+    first_band_depth_m: f32,
+    /// The block sides to try, as 8,16,32: every power of two from 8 up to the face's side or
+    /// the widest block there is, unless said.
+    #[arg(long, value_delimiter = ',')]
+    sides: Vec<u32>,
+}
 
 /// How many milliseconds reading a block down to a depth takes, averaged over every block.
 fn read_ms_per_block(reader: &GroundReader<Vec<u8>>, depth: Depth) -> std::io::Result<f64> {
@@ -30,27 +39,13 @@ fn read_ms_per_block(reader: &GroundReader<Vec<u8>>, depth: Depth) -> std::io::R
 }
 
 fn main() -> std::io::Result<()> {
-    let mut args = std::env::args().skip(1);
-    let path = args.next().expect(USAGE);
-    let (mut first_band_depth_m, mut sides) = (DEFAULT_FIRST_BAND_DEPTH_M, Vec::new());
-    while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .unwrap_or_else(|| panic!("{flag} wants a value"));
-        match flag.as_str() {
-            "--first-band-depth-m" => {
-                first_band_depth_m = value.parse().expect("--first-band-depth-m wants metres")
-            }
-            "--sides" => {
-                sides = value
-                    .split(',')
-                    .map(|side| side.parse().expect("--sides wants whole numbers"))
-                    .collect()
-            }
-            other => panic!("no flag {other}"),
-        }
-    }
-    let mut ground = PlanetGround::read(BufReader::new(fs::File::open(&path)?))?;
+    let Args {
+        planet,
+        first_band_depth_m,
+        mut sides,
+    } = Args::parse();
+    let path = planet.display();
+    let mut ground = PlanetGround::read(BufReader::new(fs::File::open(&planet)?))?;
     let cells_per_side = ground.grid().cells_per_side();
     if sides.is_empty() {
         let largest = cells_per_side.min(MAX_BLOCK_SIDE);

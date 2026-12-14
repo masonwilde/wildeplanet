@@ -17,8 +17,8 @@ use std::io::{self, Write};
 use glam::DVec3;
 
 use self::climate::Climate;
-pub use self::relief::solid_elevation_m;
 use self::relief::Layer;
+pub use self::relief::solid_elevation_m;
 use self::strain::{BROAD_LAYER_COUNT, UNSTRAINED};
 use crate::biome;
 use crate::blocks::{BlockId, BlockLayout};
@@ -88,9 +88,8 @@ fn strata(is_under_sea: bool, eroded_thickness_m: f32, older_strain: Strain) -> 
     let strained_then = strain::event(older_strain);
     let strained_age_my = (strained_then != Event::Nothing).then_some(BROAD_GROUND_AGE_MY);
     let sandstone_left_m = (SANDSTONE_THICKNESS_M - eroded_thickness_m).max(0.0);
-    let limestone_left_m = (LIMESTONE_THICKNESS_M
-        - (eroded_thickness_m - SANDSTONE_THICKNESS_M).max(0.0))
-    .max(0.0);
+    let limestone_left_m =
+        (LIMESTONE_THICKNESS_M - (eroded_thickness_m - SANDSTONE_THICKNESS_M).max(0.0)).max(0.0);
     let sandstone = Stratum {
         material: Some(Material::SANDSTONE),
         form: Some(Form::Solid),
@@ -447,7 +446,9 @@ mod tests {
     fn bed_thickness_m(strata: &[Stratum], material: Material) -> f32 {
         strata
             .iter()
-            .filter(|stratum| stratum.form == Some(Form::Solid) && stratum.material == Some(material))
+            .filter(|stratum| {
+                stratum.form == Some(Form::Solid) && stratum.material == Some(material)
+            })
             .filter_map(|stratum| stratum.thickness_m)
             .sum()
     }
@@ -477,7 +478,10 @@ mod tests {
                 (slowest, fastest) = (slowest.min(rate), fastest.max(rate));
             }
         }
-        assert!(fastest > 2.0 * slowest, "{slowest} to {fastest} m a million years");
+        assert!(
+            fastest > 2.0 * slowest,
+            "{slowest} to {fastest} m a million years"
+        );
     }
 
     #[test]
@@ -557,7 +561,10 @@ mod tests {
                 ),
             }
         }
-        assert!(folded > 0 && stretched > 0, "{folded} folded, {stretched} stretched");
+        assert!(
+            folded > 0 && stretched > 0,
+            "{folded} folded, {stretched} stretched"
+        );
     }
 
     #[test]
@@ -565,12 +572,20 @@ mod tests {
         let rounding = 2.0 * STORED_AXIS_STEP;
         for (direction, _, state, strata) in small_planet_columns() {
             let strain_axis = strata.last().unwrap().strain.unwrap().axis;
-            let axes = [Some(state.bend.unwrap().axis), Some(strain_axis)
-                .filter(|_| strata.last().unwrap().strain != Some(UNSTRAINED))];
+            let axes = [
+                Some(state.bend.unwrap().axis),
+                Some(strain_axis).filter(|_| strata.last().unwrap().strain != Some(UNSTRAINED)),
+            ];
             for axis in axes.into_iter().flatten() {
                 let axis = DVec3::from(axis.map(f64::from));
-                assert!(axis.dot(direction).abs() < rounding, "{axis} out of the ground");
-                assert!((axis.length() - 1.0).abs() < rounding, "{axis} is not of length one");
+                assert!(
+                    axis.dot(direction).abs() < rounding,
+                    "{axis} out of the ground"
+                );
+                assert!(
+                    (axis.length() - 1.0).abs() < rounding,
+                    "{axis} is not of length one"
+                );
             }
         }
     }

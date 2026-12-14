@@ -63,10 +63,7 @@ pub(super) fn wear(slope: f64, is_under_sea: bool) -> Wear {
     let erosion_rate_m_per_my = round_to_step(erosion_rate_m_per_my(slope), STORED_STEP);
     Wear {
         erosion_rate_m_per_my,
-        eroded_thickness_m: round_to_step(
-            f64::from(erosion_rate_m_per_my) * BARE_MY,
-            STORED_STEP,
-        ),
+        eroded_thickness_m: round_to_step(f64::from(erosion_rate_m_per_my) * BARE_MY, STORED_STEP),
     }
 }
 
@@ -113,7 +110,10 @@ mod tests {
         );
         let sea_floor = wear(0.2, true);
         assert_eq!(
-            (sea_floor.erosion_rate_m_per_my, sea_floor.eroded_thickness_m),
+            (
+                sea_floor.erosion_rate_m_per_my,
+                sea_floor.eroded_thickness_m
+            ),
             (0.0, 0.0)
         );
     }
