@@ -1,7 +1,7 @@
 //! A planet as a globe page draws it: a grid no wider than the planet's own, each cell showing
 //! the planet's column at its middle, so every value drawn is a real column's and none a blend.
 
-use wildeplanet_format::columns::Column;
+use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::field::Field;
 use wildeplanet_format::planet_ground::PlanetGround;
@@ -9,6 +9,9 @@ use wildeplanet_format::planet_ground::PlanetGround;
 use crate::layer::Layer;
 
 const SOLID_FORM: &str = "solid";
+
+/// What a trait's amount is counted in.
+const TRAIT_UNIT: &str = "nought to 3";
 
 pub struct Globe {
     pub grid: CubeGrid,
@@ -35,7 +38,7 @@ impl Globe {
             let cell_heights_m: Vec<f32> = samples.iter().map(|&sample| height_m(sample)).collect();
             corner_heights_m(grid, &cell_heights_m)
         };
-        let mut layers = column_layers(&columns);
+        let mut layers = column_layers(&columns, ground.columns().recorded_traits());
         layers.extend(fields.iter().filter_map(|field| field_layer(field, grid)));
         Globe {
             grid,
@@ -124,9 +127,21 @@ fn top_rock<'a>(column: &Column<'a>) -> Option<&'a str> {
         .and_then(|index| column.material_name(index))
 }
 
-/// The layers a planet's columns give: the rock at the top, the wear, the plate's sharper bend
-/// and the deepest rock's strain, its two amounts together.
-fn column_layers(columns: &[Column<'_>]) -> Vec<Layer> {
+/// The soil or loose ground a column has for its top under any water, none where that top is
+/// rock or the column is water all the way down.
+fn top_soil(column: &Column<'_>) -> Option<Stratum> {
+    let top = column.water_strata_count();
+    let stratum = (top < column.len()).then(|| column.stratum(top))?;
+    stratum
+        .form
+        .is_some_and(|form| form.is_soil() || form.is_loose())
+        .then_some(stratum)
+}
+
+/// The layers a planet's columns give: the rock at the top, what the ground's top is, how deep
+/// its soil is and how stony, rich in carbon and rusted where those are recorded, the wear,
+/// the plate's sharper bend and the deepest rock's strain, its two amounts together.
+fn column_layers(columns: &[Column<'_>], recorded: RecordedTraits) -> Vec<Layer> {
     let measure = |name, unit, is_signed, value: &dyn Fn(&Column<'_>) -> Option<f32>| {
         let values: Vec<Option<f64>> = columns
             .iter()
@@ -134,9 +149,28 @@ fn column_layers(columns: &[Column<'_>]) -> Vec<Layer> {
             .collect();
         Layer::measure(name, unit, is_signed, &values)
     };
+    let soil_trait = |name, is_recorded: bool, amount: &dyn Fn(Traits) -> u8| {
+        let amount_of = |column: &Column<'_>| Some(f32::from(amount(top_soil(column)?.traits)));
+        is_recorded
+            .then(|| measure(name, TRAIT_UNIT, false, &amount_of))
+            .flatten()
+    };
     let top_rocks: Vec<Option<&str>> = columns.iter().map(top_rock).collect();
+    let ground_tops: Vec<Option<&str>> = columns
+        .iter()
+        .map(|column| column.form_name(column.water_strata_count()))
+        .collect();
     [
         Layer::kinds("top rock", &top_rocks),
+        Layer::kinds("top of the ground", &ground_tops),
+        measure("soil depth", "m", false, &|column| {
+            let has_ground = column.water_strata_count() < column.len();
+            let soil_depth_m = top_soil(column).map_or(Some(0.0), |soil| soil.thickness_m);
+            soil_depth_m.filter(|_| has_ground)
+        }),
+        soil_trait("soil stoniness", recorded.stony, &|traits| traits.stony),
+        soil_trait("soil carbon", recorded.carbon, &|traits| traits.carbon),
+        soil_trait("soil rust", recorded.rust, &|traits| traits.rust),
         measure("wearing rate", "m/My", false, &|column| {
             column.state().erosion_rate_m_per_my
         }),
@@ -261,9 +295,13 @@ mod tests {
         assert_eq!(heights_m[corners_per_side + 1], 30);
     }
 
+    fn earth_planet(name: &str, grid: CubeGrid) -> PlanetGround {
+        test_planet::planet(name, SEED, RADIUS_M, grid, &Orbit::EARTH).unwrap()
+    }
+
     #[test]
     fn a_globe_is_no_wider_than_its_planet() {
-        let ground = test_planet::planet("narrow", SEED, RADIUS_M, CubeGrid::new(8));
+        let ground = earth_planet("narrow", CubeGrid::new(8));
         assert_eq!(Globe::new(&ground, &[], 512).grid, CubeGrid::new(8));
         assert_eq!(Globe::new(&ground, &[], 4).grid, CubeGrid::new(4));
     }
@@ -310,7 +348,7 @@ mod tests {
 
     #[test]
     fn water_is_over_the_cells_whose_solid_ground_is_under_the_surface() {
-        let ground = test_planet::planet("wet", SEED, RADIUS_M, CubeGrid::new(16));
+        let ground = earth_planet("wet", CubeGrid::new(16));
         let globe = Globe::new(&ground, &[], 16);
         for (cell, &is_under_water) in globe.is_under_water.iter().enumerate() {
             let is_solid_lower =

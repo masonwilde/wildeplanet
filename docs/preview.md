@@ -39,6 +39,9 @@ is a blend but the heights.
 |---|---|---|
 | `height` | solid elevation, or the column's top with water on, at cell corners: the mean of the cells meeting there | measure, m |
 | `top rock` | material of the first `solid` stratum | kinds |
+| `top of the ground` | form of the first stratum under any water | kinds |
+| `soil depth` | that stratum's thickness where it is soil or loose ground, 0 where it is rock | measure, m |
+| `soil stoniness`, `soil carbon`, `soil rust` | that stratum's traits where it is soil or loose ground and the file records the trait | measure, nought to 3 |
 | `wearing rate` | `erosion_rate_m_per_my` | measure, m/My |
 | `worn off` | `eroded_thickness_m` | measure, m |
 | `bend, the sharper curvature` | `bend.curvature_along_per_m` | signed measure, 1/m |
@@ -61,7 +64,7 @@ Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a 
 ### Measured
 
 2026-12-14, test planet of radius 166,886 m, seed 1, 1,024 cells a face, drawn at 512: the page
-is 6,892,536 bytes with 9 layers.
+is 7,623,356 bytes with 14 layers.
 
 ### Loose
 

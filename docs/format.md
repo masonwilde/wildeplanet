@@ -729,14 +729,15 @@ climate the orbit and the ground give and the biome and root depth that climate 
 
 | Item | Does |
 |---|---|
-| `column(direction, seed, radius_m)` | the `ColumnState` and the strata below, from the top down, before any sea |
+| `column(direction, seed, radius_m, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
-| `planet(name, seed, radius_m, grid)` | the planet's ground as a `PlanetGround` |
+| `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
 | `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
 | `.years(direction, elevation_m)` | the `koppen::Year` on ground that high and the one at sea level under it |
 | `.vegetation(direction, solid_elevation_m)` | `Vegetation { biome, root_depth_m }`, `None` under the sea |
+| `.biome(direction, solid_elevation_m)` | that vegetation's biome |
 | `climate::FIRST_START_YEAR_FRACTION` | 0.0: the year's parts are counted from the northern winter solstice |
 
 `write` and `Climate::new` refuse an orbit the file refuses and a year of fewer than 10 days
@@ -783,17 +784,47 @@ are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
 | `ET` | tundra | 0.29 |
 | `EF` | rock and ice | 0.00 |
 
-**The columns.** Recorded traits: `stony` and `carbon`.
+**The columns.** Recorded traits: `stony`, `carbon` and `rust`.
 
 | Stratum | Material | Form | Thickness | Age | Setting | Event | Strain |
 |---|---|---|---|---|---|---|---|
-| soil, on land only | that of the rock under it | `sandy loam` | 1.0 m | 0.01 My | `land` | `nothing` | 0 |
+| soil, on land where the wear leaves any | that of the rock under it | by that rock, `sand` under a desert | by the wear, to 1.15 m | its thickness over the wearing rate | `land` | `nothing` | 0 |
 | | `sandstone` | `solid` | 800.0 m less what is worn off | 120.0 My | `shelf` | `nothing` | 0 |
 | | `limestone` | `solid` | 400.0 m less what is worn off past the sandstone | 200.0 My | `shallow sea` | the older strain's, 150.0 My | the older strain |
 | basement | `granite` | `solid` | not known | 2,500.0 My | `craton` | the older strain's, 150.0 My | the older strain |
 
-The soil's traits are `stony` 1 and `carbon` 2. A bed worn away whole is left out. Ground
-under 0 gets `salt water` on top by `cover_with_sea`.
+A bed worn away whole is left out. Ground under 0 gets `salt water` on top by
+`cover_with_sea`.
+
+**The soil.** Its depth is the one at which rock turns to soil as fast as the ground wears.
+Heimsath, Furbish and Dietrich 2005 (Geology 33 (12), 949–952), equation 2, fitted at Point
+Reyes, California, on granitic rock under a Mediterranean climate: soil is made at
+`(88 ± 6) e^(−(0.017 ± 0.001) H)` m/My under soil `H` cm deep. So `H = ln(88 / E) / 0.017`
+for ground wearing at `E` m/My.
+
+| Of the soil | From | How |
+|---|---|---|
+| thickness | the wearing rate | the depth above, rounded to 0.01 m. No soil where it rounds to 0, which is ground wearing at 88 m/My or faster: the rock is bare. No deeper than 1.15 m, the deepest the paper finds on its ridges |
+| age | thickness, wearing rate | how long the wear takes to carry the thickness off, to 2 figures |
+| form | the rock under it | `loamy sand` on `sandstone`, `clay loam` on `limestone`, `sandy loam` on `granite`, `loam` on any other. Under `deserts and xeric shrublands` it is loose `sand` |
+| `stony` | the wearing rate | 3 × `E / 88`, rounded |
+| `carbon`, `rust` | the biome | the table below |
+
+| Biome | `carbon` | `rust` |
+|---|---|---|
+| boreal forests or taiga, tundra, flooded grasslands and savannas, mangroves | 3 | 0 |
+| temperate conifer forests, temperate broadleaf and mixed forests, temperate grasslands, montane grasslands | 2 | 0 |
+| tropical and subtropical moist broadleaf forests | 2 | 3 |
+| tropical and subtropical dry broadleaf forests, coniferous forests, grasslands | 1 | 2 |
+| mediterranean forests, woodlands and scrub | 1 | 1 |
+| deserts and xeric shrublands | 0 | 1 |
+| rock and ice | no soil | |
+
+- The forms by rock, the stoniness and the table by biome are this crate's own, from no paper.
+- The paper finds bare tors wearing slower than rock under thin soil. Not modelled: bare
+  rock here wears as its slope says.
+- The fit is one site's. It is used under every climate.
+- Not modelled: sediment on the sea floor, scree on bare rock, soil carried downhill.
 
 Each value is worked out from the noise in one direction alone, its slope and curvature
 included, and nothing is run forward in time. Lengths are the planet's own, by its radius.
@@ -843,7 +874,8 @@ and the land's share in each biome with its mean root depth.
 
 **`column_summary <planet.wp>`** prints what a planet's columns say for reading by eye: the
 land's share, the least, mean and most of the land's wearing rate and thickness worn off, the
-land's share by top rock, the plate's sharper bend, the deepest rock's strain, and the columns'
+land's share by top rock and by the form at its top, the depth of its soil and loose ground
+and how much of that is rusted or richest in carbon, the plate's sharper bend, the deepest rock's strain, and the columns'
 share by the deepest rock's event. It holds the whole ground.
 
 **`block_sizes`** rewrites a planet in memory with each block side and prints, for each, the bytes
@@ -881,9 +913,9 @@ default layout.
 
 | Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes |
 |---|---|---|---|---|---|---|---|---|---|
-| 128 | 3,637,424 | 0.2 | 165,283 | 1,161,205 | 348,360 | 962,531 | 979,658 | 8,165 | 9,841 |
-| 1,024 | 40,354,631 | 0.9 | 8,113,192 | 24,859,586 | 5,165,027 | 962,531 | 979,658 | 110,697 | 138,960 |
-| 8,192 | 638,719,401 | 40.5 | 118,396,275 | 414,321,573 | 96,950,978 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
+| 128 | 3,719,269 | 0.2 | 165,283 | 1,243,052 | 348,360 | 962,531 | 979,658 | 8,165 | 9,841 |
+| 1,024 | 42,322,106 | 1.0 | 8,113,192 | 26,826,406 | 5,165,027 | 962,531 | 979,658 | 110,697 | 138,960 |
+| 8,192 | 652,432,096 | 44.8 | 118,396,275 | 427,993,396 | 96,950,978 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
 
 - Before the columns held wear, bend and strain, band 0 was 172,441 bytes at 128 a face and
   149,673,362 at 8,192, band 1 13,080 and 53,575,680, and the file at 8,192 was 330,214,125
@@ -891,6 +923,9 @@ default layout.
   (worked out), since nearer neighbours round to the same numbers more often.
 - Most land has lost its beds, so the strained basement lies in band 0 under it and band 1
   holds one stratum there, not three.
+- With one soil the same on all land the file at 8,192 was 638,719,401 bytes written in
+  40.5 s. Soil by wear and biome adds 13,712,695 bytes, 2.1 %, and 4.3 s, the biome being
+  worked out once more for each cell of the ground.
 - The climate is on 128 cells a face under every ground, so its two fields are the same
   bytes. Each is 2,359,296 bytes before deflation and packs to 41 % of that: at 128 a face
   the climate is 55 % of the file (worked out).
@@ -906,6 +941,7 @@ face, measured 2026-12-14. 48.8 % of its columns are land.
 |---|---|---|---|
 | land wearing now, m/My | 50 | 86 | 197 |
 | land worn off, m | 750 | 1,289 | 2,955 |
+| soil and loose ground on land, m deep | 0.01 | 0.12 | 0.33 |
 | the plate's sharper bend, 1/m | −5.1e-7 | 5.4e-9 | 5.4e-7 |
 | the deepest rock's strain | −0.68 | −0.019 | 0.43 |
 
@@ -913,6 +949,11 @@ face, measured 2026-12-14. 48.8 % of its columns are land.
   `sandstone`. Over 15 My the sandstone's 800 m is gone where the land wears faster than
   53 m/My and the limestone under it faster than 80 m/My (worked out), and the mean is 86.
 - 197 m/My is ground sloping 0.23, 13° (worked out from the law).
+- 42.3 % of the land is bare rock, wearing at 88 m/My or faster where the mean is 86. The
+  rest has `clay loam` at its top on 28.6 % of the land, loose `sand` on 17.4 %, `sandy loam`
+  on 11.1 % and `loamy sand` on 0.6 %. The deepest soil, 0.33 m, is level ground's, wearing
+  at 50 m/My (worked out: `ln(88 / 50) / 0.017` is 33 cm).
+- 62.0 % of the soil and loose ground is rusted and 9.4 % is richest in carbon.
 - The widest layer, 167 km in wavelength, sags the plate by 2.9 % of a floating column's
   sinking, so the bend is that of a sag of about 340 m (worked out), where a plate 25 km
   thick sags by half at 400 km.

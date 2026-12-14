@@ -9,6 +9,7 @@ use std::io;
 use std::path::PathBuf;
 
 use clap::Parser;
+use wildeplanet_format::columns::Traits;
 use wildeplanet_format::material::Event;
 use wildeplanet_format::planet_ground::PlanetGround;
 
@@ -47,7 +48,9 @@ fn main() -> io::Result<()> {
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut top_rock_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut event_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut land = 0;
+    let mut top_form_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut soil_depths_m = Vec::new();
+    let (mut land, mut rusted_soils, mut richest_soils) = (0, 0, 0);
     for column in columns.iter() {
         let state = column.state();
         sharper_bends.extend(state.bend.map(|bend| f64::from(bend.curvature_along_per_m)));
@@ -69,6 +72,17 @@ fn main() -> io::Result<()> {
             .and_then(|index| column.material_name(index))
             .unwrap_or("none");
         *top_rock_counts.entry(top_rock.to_owned()).or_default() += 1;
+        let top = column.stratum(0);
+        let top_form = column.form_name(0).unwrap_or("not known");
+        *top_form_counts.entry(top_form.to_owned()).or_default() += 1;
+        if top
+            .form
+            .is_some_and(|form| form.is_soil() || form.is_loose())
+        {
+            soil_depths_m.extend(top.thickness_m.map(f64::from));
+            rusted_soils += usize::from(top.traits.rust > 0);
+            richest_soils += usize::from(top.traits.carbon == Traits::MAX);
+        }
     }
     println!(
         "{} columns, {:.1} % land",
@@ -83,6 +97,18 @@ fn main() -> io::Result<()> {
             percent(*count, land)
         );
     }
+    for (form, count) in &top_form_counts {
+        println!(
+            "land with {form} at its top: {:.1} %",
+            percent(*count, land)
+        );
+    }
+    print_range("soil and loose ground on land, m deep", &soil_depths_m);
+    println!(
+        "soil and loose ground that is rusted: {:.1} %, richest in carbon: {:.1} %",
+        percent(rusted_soils, soil_depths_m.len()),
+        percent(richest_soils, soil_depths_m.len())
+    );
     print_range("the plate's sharper bend, 1/m", &sharper_bends);
     print_range("the deepest rock's strain, log", &strains);
     for (event, count) in &event_counts {

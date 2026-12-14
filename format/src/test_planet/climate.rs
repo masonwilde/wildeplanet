@@ -27,6 +27,7 @@ use self::belts::Belts;
 use self::energy_balance::SeaLevelYears;
 pub use self::vegetation::Vegetation;
 use super::solid_elevation_m;
+use crate::biome::Biome;
 use crate::bytes::malformed;
 use crate::climate::koppen::Year;
 use crate::climate::{YEAR_PART_COUNT, rain, temperature};
@@ -337,6 +338,12 @@ impl Climate {
         }
         let (ground_year, sea_level_year) = self.years(direction, f64::from(solid_elevation_m));
         Some(vegetation::vegetation(&ground_year, &sea_level_year))
+    }
+
+    /// The biome [`Climate::vegetation`] grows there.
+    pub fn biome(&self, direction: DVec3, solid_elevation_m: i16) -> Option<Biome> {
+        self.vegetation(direction, solid_elevation_m)
+            .map(|grown| grown.biome)
     }
 }
 

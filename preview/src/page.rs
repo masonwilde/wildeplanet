@@ -96,6 +96,7 @@ mod tests {
 
     use flate2::read::ZlibDecoder;
     use wildeplanet_format::cube::CubeGrid;
+    use wildeplanet_format::orbit::Orbit;
     use wildeplanet_format::test_planet;
 
     use super::*;
@@ -108,7 +109,8 @@ mod tests {
     }
 
     fn globe_and_page(name: &str) -> (Globe, String) {
-        let ground = test_planet::planet(name, 1, 166_886, CubeGrid::new(8));
+        let ground =
+            test_planet::planet(name, 1, 166_886, CubeGrid::new(8), &Orbit::EARTH).unwrap();
         let globe = Globe::new(&ground, &[], 8);
         let page = page(&ground.header, &globe).unwrap();
         (globe, page)

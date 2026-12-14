@@ -9,6 +9,7 @@
 mod bend;
 pub mod climate;
 mod relief;
+mod soil;
 mod strain;
 mod wear;
 
@@ -20,9 +21,9 @@ use self::climate::Climate;
 use self::relief::Layer;
 pub use self::relief::solid_elevation_m;
 use self::strain::{BROAD_LAYER_COUNT, UNSTRAINED};
-use crate::biome;
+use crate::biome::{self, Biome};
 use crate::blocks::{BlockId, BlockLayout};
-use crate::columns::{ColumnState, RecordedTraits, Strain, Stratum, Traits};
+use crate::columns::{ColumnState, RecordedTraits, Strain, Stratum};
 use crate::cube::{CubeGrid, Face};
 use crate::field::Values;
 use crate::ground::{Block, GroundLayout};
@@ -36,7 +37,7 @@ use crate::root_depth;
 const RECORDED_TRAITS: RecordedTraits = RecordedTraits {
     stony: true,
     carbon: true,
-    rust: false,
+    rust: true,
 };
 
 const EARTH_GRAVITY_M_PER_S2: f64 = 9.81;
@@ -79,12 +80,11 @@ fn stored_axis(axis: DVec3) -> [f32; 3] {
         .map(|number| round_to_step(number, STORED_AXIS_STEP))
 }
 
-/// The strata under ground that has had this much worn off its top, from the top down: a soil
-/// weathered from the rock under it unless the ground lies under the sea, what the wear left
-/// of two beds laid in a sea, and a basement reaching down no one knows how far. The lower
-/// bed and the basement were there when the broad ground was built and carry its strain. The
-/// upper bed was laid after and carries none.
-fn strata(is_under_sea: bool, eroded_thickness_m: f32, older_strain: Strain) -> Vec<Stratum> {
+/// The rock under ground that has had this much worn off its top, from the top down: what the
+/// wear left of two beds laid in a sea, and a basement reaching down no one knows how far. The
+/// lower bed and the basement were there when the broad ground was built and carry its
+/// strain. The upper bed was laid after and carries none.
+fn rock(eroded_thickness_m: f32, older_strain: Strain) -> Vec<Stratum> {
     let strained_then = strain::event(older_strain);
     let strained_age_my = (strained_then != Event::Nothing).then_some(BROAD_GROUND_AGE_MY);
     let sandstone_left_m = (SANDSTONE_THICKNESS_M - eroded_thickness_m).max(0.0);
@@ -121,36 +121,25 @@ fn strata(is_under_sea: bool, eroded_thickness_m: f32, older_strain: Strain) -> 
         strain: Some(older_strain),
         ..Stratum::default()
     };
-    let rock: Vec<Stratum> = [sandstone, limestone]
+    [sandstone, limestone]
         .into_iter()
         .filter(|bed| bed.thickness_m != Some(0.0))
         .chain([basement])
-        .collect();
-    let soil = Stratum {
-        material: rock[0].material,
-        form: Some(Form::SandyLoam),
-        traits: Traits {
-            stony: 1,
-            carbon: 2,
-            rust: 0,
-            spare: 0,
-        },
-        thickness_m: Some(1.0),
-        age_my: Some(0.01),
-        setting: Some(Setting::Land),
-        event: Some(Event::Nothing),
-        strain: Some(UNSTRAINED),
-        ..Stratum::default()
-    };
-    let land_soil = (!is_under_sea).then_some(soil);
-    land_soil.into_iter().chain(rock).collect()
+        .collect()
 }
 
 /// The column under the solid ground in a direction from the centre of a planet this large:
 /// how fast its top is wearing and how much it has lost ([`wear`]), how its plate is bent
 /// ([`bend`]), and its strata from the top down with their strain ([`strain`]), before any
-/// sea is put over it. The same for a seed on every grid.
-pub fn column(direction: DVec3, seed: u32, radius_m: u32) -> (ColumnState, Vec<Stratum>) {
+/// sea is put over it. Where a biome grows, the land's, the rock is topped by the soil that
+/// wear and that biome leave on it ([`soil`]), if they leave any. But for the soil it is the
+/// same for a seed on every grid.
+pub fn column(
+    direction: DVec3,
+    seed: u32,
+    radius_m: u32,
+    biome: Option<Biome>,
+) -> (ColumnState, Vec<Stratum>) {
     let is_under_sea = is_under_sea(solid_elevation_m(direction, seed));
     let layers: Vec<Layer> = relief::layers(direction, seed, f64::from(radius_m)).collect();
     let slope: DVec3 = layers.iter().map(|layer| layer.slope).sum();
@@ -169,10 +158,15 @@ pub fn column(direction: DVec3, seed: u32, radius_m: u32) -> (ColumnState, Vec<S
         eroded_thickness_m: Some(wear.eroded_thickness_m),
         erosion_rate_m_per_my: Some(wear.erosion_rate_m_per_my),
     };
-    (
-        state,
-        strata(is_under_sea, wear.eroded_thickness_m, older_strain),
-    )
+    let rock = rock(wear.eroded_thickness_m, older_strain);
+    let soil = biome.and_then(|biome| {
+        soil::soil(
+            rock[0].material,
+            biome,
+            f64::from(wear.erosion_rate_m_per_my),
+        )
+    });
+    (state, soil.into_iter().chain(rock).collect())
 }
 
 /// The direction from the planet's centre to each of a grid's cells, in grid order.
@@ -185,9 +179,17 @@ fn sample_directions(grid: CubeGrid) -> impl Iterator<Item = DVec3> {
     })
 }
 
-/// The test planet of a seed on a grid: [`solid_elevation_m`] at every sample, salt water over
-/// what lies under nought, and its [`column`] under each.
-pub fn planet(name: &str, seed: u32, radius_m: u32, grid: CubeGrid) -> PlanetGround {
+/// The test planet of a seed on a grid under an orbit: [`solid_elevation_m`] at every sample,
+/// salt water over what lies under nought, and its [`column`] under each, with the soil of
+/// the biome the orbit's [`Climate`] grows there. Refuses an orbit [`Climate::new`] refuses.
+pub fn planet(
+    name: &str,
+    seed: u32,
+    radius_m: u32,
+    grid: CubeGrid,
+    orbit: &Orbit,
+) -> io::Result<PlanetGround> {
+    let climate = Climate::new(seed, orbit, grid)?;
     let directions: Vec<DVec3> = sample_directions(grid).collect();
     let solid_elevations_m: Vec<i16> = directions
         .iter()
@@ -198,7 +200,11 @@ pub fn planet(name: &str, seed: u32, radius_m: u32, grid: CubeGrid) -> PlanetGro
         seed,
         radius_m,
     };
-    let column_under = |sample: usize| column(directions[sample], seed, radius_m);
+    let column_under = |sample: usize| {
+        let direction = directions[sample];
+        let biome = climate.biome(direction, solid_elevations_m[sample]);
+        column(direction, seed, radius_m, biome)
+    };
     PlanetGround::from_solid_elevations(
         header,
         grid,
@@ -206,7 +212,6 @@ pub fn planet(name: &str, seed: u32, radius_m: u32, grid: CubeGrid) -> PlanetGro
         &solid_elevations_m,
         column_under,
     )
-    .expect("the elevations fill the grid")
 }
 
 /// The direction to each of a block's cells and how high the solid ground stands there, in
@@ -248,7 +253,8 @@ pub fn write(
     let mut ground = writer.begin_ground(layout)?;
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         for (direction, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
-            let (state, mut strata) = column(direction, seed, radius_m);
+            let biome = climate.biome(direction, solid_m);
+            let (state, mut strata) = column(direction, seed, radius_m, biome);
             let elevation_m = cover_with_sea(solid_m, &mut strata);
             block.push(elevation_m, state, &strata)?;
         }
@@ -295,20 +301,30 @@ mod tests {
     use super::*;
     use crate::biome::BiomeNumbers;
     use crate::climate::{koppen, rain, temperature};
+    use crate::columns::Traits;
     use crate::field::tests::assert_within_half_scale;
     use crate::planet::PlanetReader;
 
     const SEED: u32 = 3;
     const RADIUS_M: u32 = 6_371_000;
 
+    fn earth_planet(seed: u32, grid: CubeGrid) -> PlanetGround {
+        planet("Test", seed, RADIUS_M, grid, &Orbit::EARTH).unwrap()
+    }
+
     fn test_planet() -> PlanetGround {
-        planet("Test", SEED, RADIUS_M, CubeGrid::new(16))
+        earth_planet(SEED, CubeGrid::new(16))
+    }
+
+    fn is_soil(stratum: &Stratum) -> bool {
+        stratum.setting == Some(Setting::Land)
     }
 
     #[test]
-    fn the_ground_is_the_noise_with_soil_on_the_land_and_none_under_the_sea() {
+    fn the_ground_is_the_noise_over_its_column_with_soil_on_land_alone() {
         let planet = test_planet();
-        let (mut sea, mut land) = (0, 0);
+        let climate = Climate::new(SEED, &Orbit::EARTH, planet.grid()).unwrap();
+        let (mut sea, mut soiled_land) = (0, 0);
         for (sample, direction) in sample_directions(planet.grid()).enumerate() {
             let noise_m = solid_elevation_m(direction, SEED);
             assert_eq!(
@@ -317,36 +333,33 @@ mod tests {
                 "sample {sample}"
             );
             let column: Vec<Stratum> = planet.columns().column(sample).strata().collect();
-            let (state, under_the_ground) = super::column(direction, SEED, RADIUS_M);
+            let biome = climate.biome(direction, noise_m);
+            let (state, under_the_ground) = super::column(direction, SEED, RADIUS_M, biome);
             assert_eq!(planet.columns().column(sample).state(), state);
-            let has_soil = column
-                .iter()
-                .any(|stratum| stratum.setting == Some(Setting::Land));
             if noise_m < 0 {
                 sea += 1;
                 assert_eq!(planet.elevation_m(sample), 0);
                 assert_eq!(column[0].material, Some(Material::SALT_WATER));
                 assert_eq!(column[1..], under_the_ground);
-                assert!(!has_soil, "soil under the sea at sample {sample}");
+                assert!(
+                    !column.iter().any(is_soil),
+                    "soil under the sea at sample {sample}"
+                );
             } else {
-                land += 1;
                 assert_eq!(column, under_the_ground);
-                assert!(has_soil, "no soil on the land at sample {sample}");
+                soiled_land += usize::from(is_soil(&column[0]));
             }
         }
         assert!(
-            sea > 0 && land > 0,
-            "{sea} samples of sea and {land} of land"
+            sea > 0 && soiled_land > 0,
+            "{sea} samples of sea and {soiled_land} of land with soil"
         );
     }
 
     #[test]
     fn a_seed_makes_the_same_planet_again_and_another_seed_another() {
         assert_eq!(test_planet(), test_planet());
-        assert_ne!(
-            planet("Test", SEED + 1, RADIUS_M, CubeGrid::new(16)),
-            test_planet()
-        );
+        assert_ne!(earth_planet(SEED + 1, CubeGrid::new(16)), test_planet());
     }
 
     fn test_planet_file(grid: CubeGrid) -> Cursor<Vec<u8>> {
@@ -359,10 +372,7 @@ mod tests {
     fn written_a_block_at_a_time_its_ground_is_the_planet_held_whole() {
         let grid = CubeGrid::new(128);
         let ground = PlanetGround::read(test_planet_file(grid)).unwrap();
-        assert!(
-            ground == planet("Test", SEED, RADIUS_M, grid),
-            "the two grounds differ"
-        );
+        assert!(ground == earth_planet(SEED, grid), "the two grounds differ");
     }
 
     #[test]
@@ -436,10 +446,13 @@ mod tests {
     const SMALL_RADIUS_M: u32 = 166_886;
 
     fn small_planet_columns() -> impl Iterator<Item = (DVec3, bool, ColumnState, Vec<Stratum>)> {
-        sample_directions(CubeGrid::new(32)).map(|direction| {
-            let (state, strata) = column(direction, SEED, SMALL_RADIUS_M);
-            let is_under_sea = is_under_sea(solid_elevation_m(direction, SEED));
-            (direction, is_under_sea, state, strata)
+        let grid = CubeGrid::new(32);
+        let climate = Climate::new(SEED, &Orbit::EARTH, grid).unwrap();
+        sample_directions(grid).map(move |direction| {
+            let solid_m = solid_elevation_m(direction, SEED);
+            let biome = climate.biome(direction, solid_m);
+            let (state, strata) = column(direction, SEED, SMALL_RADIUS_M, biome);
+            (direction, is_under_sea(solid_m), state, strata)
         })
     }
 
@@ -454,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn every_column_says_its_wear_its_bend_and_every_stratums_strain_and_no_rust() {
+    fn every_column_says_its_wear_its_bend_and_every_stratums_strain_and_its_rust() {
         let planet = test_planet();
         for column in planet.columns().iter() {
             let state = column.state();
@@ -463,7 +476,7 @@ mod tests {
             let ground = column.strata().skip(column.water_strata_count());
             assert!(ground.into_iter().all(|stratum| stratum.strain.is_some()));
         }
-        assert!(!planet.columns().recorded_traits().rust);
+        assert!(planet.columns().recorded_traits().rust);
     }
 
     #[test]
@@ -518,15 +531,51 @@ mod tests {
     #[test]
     fn the_soil_is_of_the_rock_the_wear_left_under_it() {
         let mut soil_materials = BTreeSet::new();
-        for (_, is_under_sea, _, strata) in small_planet_columns() {
-            if !is_under_sea {
-                assert_eq!(strata[0].setting, Some(Setting::Land));
+        for (_, _, _, strata) in small_planet_columns() {
+            if is_soil(&strata[0]) {
                 assert_eq!(strata[0].material, strata[1].material);
                 assert_eq!(strata[1].form, Some(Form::Solid));
                 soil_materials.insert(strata[0].material.map(Material::name));
             }
         }
         assert!(soil_materials.len() > 1, "only {soil_materials:?}");
+    }
+
+    #[test]
+    fn land_wearing_slower_has_deeper_soil_and_the_fastest_wearing_land_is_bare_rock() {
+        let mut soils: Vec<(f32, f32)> = Vec::new();
+        let mut fastest_bare = 0f32;
+        for (_, is_under_sea, state, strata) in small_planet_columns() {
+            let rate = state.erosion_rate_m_per_my.unwrap();
+            if is_soil(&strata[0]) {
+                soils.push((rate, strata[0].thickness_m.unwrap()));
+            } else if !is_under_sea {
+                assert_eq!(strata[0].form, Some(Form::Solid));
+                fastest_bare = fastest_bare.max(rate);
+            }
+        }
+        soils.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(
+            soils.windows(2).all(|pair| pair[0].1 >= pair[1].1),
+            "soil deeper on faster wearing land"
+        );
+        let (slowest, fastest) = (soils[0], soils[soils.len() - 1]);
+        assert!(slowest.1 > fastest.1, "{slowest:?} and {fastest:?}");
+        assert!(
+            fastest_bare > fastest.0,
+            "bare at {fastest_bare}, soil at {fastest:?}"
+        );
+    }
+
+    #[test]
+    fn some_land_has_rusted_soil_and_some_has_soil_rich_in_carbon() {
+        let soils: Vec<Stratum> = small_planet_columns()
+            .map(|(_, _, _, strata)| strata[0])
+            .filter(is_soil)
+            .collect();
+        assert!(soils.iter().any(|soil| soil.traits.rust > 0));
+        assert!(soils.iter().any(|soil| soil.traits.rust == 0));
+        assert!(soils.iter().any(|soil| soil.traits.carbon == Traits::MAX));
     }
 
     #[test]
