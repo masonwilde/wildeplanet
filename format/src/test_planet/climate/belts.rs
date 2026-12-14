@@ -10,11 +10,11 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::orbit::Orbit;
+use crate::test_planet::EARTH_GRAVITY_M_PER_S2;
 
-/// Earth's radius and the pull of its gravity, which the belts are worked out with on a
-/// planet of any size.
+/// Earth's radius, which the belts are worked out with on a planet of any size, as they are
+/// with the pull of its gravity.
 pub(super) const EARTH_RADIUS_M: f64 = 6.371e6;
-const EARTH_GRAVITY_M_PER_S2: f64 = 9.81;
 
 /// How high the tropical cell reaches, in metres: the paper's `H`.
 const CELL_HEIGHT_M: f64 = 8_000.0;

@@ -1,23 +1,32 @@
 //! A planet made to test what reads a `.wp` file and not to be played on: noisy ground over a
-//! sea at nought, the same few strata under every sample, with a soil where the ground is
-//! land, under an orbit, with the climate that orbit and ground give ([`climate`]) and the
-//! biome and root depth that climate grows. Its ground comes from no model of a planet.
+//! sea at nought ([`solid_elevation_m`]), the same few beds under every sample, worn, bent and
+//! strained as the ground's shape says ([`column`]), with a soil where the ground is land,
+//! under an orbit, with the climate that orbit and ground give ([`climate`]) and the biome and
+//! root depth that climate grows. Its ground comes from no model of a planet: the wear, the
+//! bend and the strain are each worked out from the noise in one direction alone, so they hang
+//! together with the ground without anything having been run forward in time.
 
+mod bend;
 pub mod climate;
+mod relief;
+mod strain;
+mod wear;
 
 use std::io::{self, Write};
 
 use glam::DVec3;
 
 use self::climate::Climate;
+pub use self::relief::solid_elevation_m;
+use self::relief::Layer;
+use self::strain::{BROAD_LAYER_COUNT, UNSTRAINED};
 use crate::biome;
 use crate::blocks::{BlockId, BlockLayout};
-use crate::columns::{ColumnState, RecordedTraits, Stratum, Traits};
+use crate::columns::{ColumnState, RecordedTraits, Strain, Stratum, Traits};
 use crate::cube::{CubeGrid, Face};
 use crate::field::Values;
 use crate::ground::{Block, GroundLayout};
 use crate::material::{Event, Form, Material, Setting};
-use crate::noise;
 use crate::orbit::Orbit;
 use crate::planet::{Header, PlanetWriter};
 use crate::planet_ground::{PlanetGround, cover_with_sea, is_under_sea};
@@ -30,24 +39,96 @@ const RECORDED_TRAITS: RecordedTraits = RecordedTraits {
     rust: false,
 };
 
-/// How far over and under the sea the ground reaches, in metres.
-const RELIEF_M: f64 = 5_000.0;
+const EARTH_GRAVITY_M_PER_S2: f64 = 9.81;
 
-/// How many layers of noise the ground is summed from.
-const NOISE_OCTAVES: u32 = 5;
+/// The densities of the crust and of the mantle it floats on. Remembered as the usual round
+/// values.
+const CRUST_DENSITY_KG_PER_M3: f64 = 2_700.0;
+const MANTLE_DENSITY_KG_PER_M3: f64 = 3_300.0;
 
-/// How many of the widest layer's lattice points lie across the planet's radius.
-const NOISE_BASE_FREQUENCY: f64 = 2.0;
+/// How long ago the broad ground was built and the rock then there was strained, in millions
+/// of years.
+const BROAD_GROUND_AGE_MY: f32 = 150.0;
 
-/// How many times as strong each layer of noise is as the one before it.
-const NOISE_GAIN: f64 = 0.5;
+/// How thick the two beds were before any of them was worn off, in metres.
+const SANDSTONE_THICKNESS_M: f32 = 800.0;
+const LIMESTONE_THICKNESS_M: f32 = 400.0;
 
-/// The strata under the ground from the top down: a soil weathered from the bed under it
-/// unless the ground lies under the sea, two beds laid in a sea, the lower one folded since,
-/// and a basement reaching down no one knows how far.
-pub fn strata(under_sea: bool) -> Vec<Stratum> {
-    let soil = Stratum {
+/// The step each number of a stored axis is rounded to, coarse enough that neighbouring
+/// columns store the same bytes. An axis is of length one to within this.
+const STORED_AXIS_STEP: f64 = 1.0 / 64.0;
+
+/// A value to the nearest whole number of steps.
+fn round_to_step(value: f64, step: f64) -> f32 {
+    let nought_without_a_sign = 0.0;
+    ((value / step).round() * step + nought_without_a_sign) as f32
+}
+
+/// A value to this many figures.
+fn round_to_figures(value: f64, figures: i32) -> f32 {
+    if value == 0.0 || !value.is_finite() {
+        return value as f32;
+    }
+    let last_figure = 10f64.powi(value.abs().log10().floor() as i32 - figures + 1);
+    ((value / last_figure).round() * last_figure) as f32
+}
+
+/// A direction as a bend or a strain stores it.
+fn stored_axis(axis: DVec3) -> [f32; 3] {
+    axis.to_array()
+        .map(|number| round_to_step(number, STORED_AXIS_STEP))
+}
+
+/// The strata under ground that has had this much worn off its top, from the top down: a soil
+/// weathered from the rock under it unless the ground lies under the sea, what the wear left
+/// of two beds laid in a sea, and a basement reaching down no one knows how far. The lower
+/// bed and the basement were there when the broad ground was built and carry its strain. The
+/// upper bed was laid after and carries none.
+fn strata(is_under_sea: bool, eroded_thickness_m: f32, older_strain: Strain) -> Vec<Stratum> {
+    let strained_then = strain::event(older_strain);
+    let strained_age_my = (strained_then != Event::Nothing).then_some(BROAD_GROUND_AGE_MY);
+    let sandstone_left_m = (SANDSTONE_THICKNESS_M - eroded_thickness_m).max(0.0);
+    let limestone_left_m = (LIMESTONE_THICKNESS_M
+        - (eroded_thickness_m - SANDSTONE_THICKNESS_M).max(0.0))
+    .max(0.0);
+    let sandstone = Stratum {
         material: Some(Material::SANDSTONE),
+        form: Some(Form::Solid),
+        thickness_m: Some(sandstone_left_m),
+        age_my: Some(120.0),
+        setting: Some(Setting::Shelf),
+        event: Some(Event::Nothing),
+        strain: Some(UNSTRAINED),
+        ..Stratum::default()
+    };
+    let limestone = Stratum {
+        material: Some(Material::LIMESTONE),
+        form: Some(Form::Solid),
+        thickness_m: Some(limestone_left_m),
+        age_my: Some(200.0),
+        setting: Some(Setting::ShallowSea),
+        event: Some(strained_then),
+        event_age_my: strained_age_my,
+        strain: Some(older_strain),
+        ..Stratum::default()
+    };
+    let basement = Stratum {
+        material: Some(Material::GRANITE),
+        form: Some(Form::Solid),
+        age_my: Some(2_500.0),
+        setting: Some(Setting::Craton),
+        event: Some(strained_then),
+        event_age_my: strained_age_my,
+        strain: Some(older_strain),
+        ..Stratum::default()
+    };
+    let rock: Vec<Stratum> = [sandstone, limestone]
+        .into_iter()
+        .filter(|bed| bed.thickness_m != Some(0.0))
+        .chain([basement])
+        .collect();
+    let soil = Stratum {
+        material: rock[0].material,
         form: Some(Form::SandyLoam),
         traits: Traits {
             stony: 1,
@@ -59,54 +140,40 @@ pub fn strata(under_sea: bool) -> Vec<Stratum> {
         age_my: Some(0.01),
         setting: Some(Setting::Land),
         event: Some(Event::Nothing),
+        strain: Some(UNSTRAINED),
         ..Stratum::default()
     };
-    let sandstone = Stratum {
-        material: Some(Material::SANDSTONE),
-        form: Some(Form::Solid),
-        thickness_m: Some(800.0),
-        age_my: Some(120.0),
-        setting: Some(Setting::Shelf),
-        event: Some(Event::Nothing),
-        ..Stratum::default()
-    };
-    let limestone = Stratum {
-        material: Some(Material::LIMESTONE),
-        form: Some(Form::Solid),
-        thickness_m: Some(400.0),
-        age_my: Some(200.0),
-        setting: Some(Setting::ShallowSea),
-        event: Some(Event::Folded),
-        event_age_my: Some(150.0),
-        ..Stratum::default()
-    };
-    let basement = Stratum {
-        material: Some(Material::GRANITE),
-        form: Some(Form::Solid),
-        age_my: Some(2_500.0),
-        setting: Some(Setting::Craton),
-        event: Some(Event::Nothing),
-        ..Stratum::default()
-    };
-    let land_soil = (!under_sea).then_some(soil);
-    land_soil
-        .into_iter()
-        .chain([sandstone, limestone, basement])
-        .collect()
+    let land_soil = (!is_under_sea).then_some(soil);
+    land_soil.into_iter().chain(rock).collect()
 }
 
-/// How high the solid ground stands in a direction from the planet's centre, in whole metres
-/// over the sea at nought, the same for a seed on every grid.
-pub fn solid_elevation_m(direction: DVec3, seed: u32) -> i16 {
-    (RELIEF_M
-        * noise::fractal_noise(
-            direction,
-            seed,
-            NOISE_OCTAVES,
-            NOISE_BASE_FREQUENCY,
-            NOISE_GAIN,
-        ))
-    .round() as i16
+/// The column under the solid ground in a direction from the centre of a planet this large:
+/// how fast its top is wearing and how much it has lost ([`wear`]), how its plate is bent
+/// ([`bend`]), and its strata from the top down with their strain ([`strain`]), before any
+/// sea is put over it. The same for a seed on every grid.
+pub fn column(direction: DVec3, seed: u32, radius_m: u32) -> (ColumnState, Vec<Stratum>) {
+    let is_under_sea = is_under_sea(solid_elevation_m(direction, seed));
+    let layers: Vec<Layer> = relief::layers(direction, seed, f64::from(radius_m)).collect();
+    let slope: DVec3 = layers.iter().map(|layer| layer.slope).sum();
+    let broad_slope: DVec3 = layers[..BROAD_LAYER_COUNT as usize]
+        .iter()
+        .map(|layer| layer.slope)
+        .sum();
+    let wear = wear::wear(slope.length(), is_under_sea);
+    let older_strain = strain::strain(
+        direction,
+        relief::broad_elevation_m(direction, seed, BROAD_LAYER_COUNT),
+        broad_slope,
+    );
+    let state = ColumnState {
+        bend: Some(bend::bend(direction, &layers)),
+        eroded_thickness_m: Some(wear.eroded_thickness_m),
+        erosion_rate_m_per_my: Some(wear.erosion_rate_m_per_my),
+    };
+    (
+        state,
+        strata(is_under_sea, wear.eroded_thickness_m, older_strain),
+    )
 }
 
 /// The direction from the planet's centre to each of a grid's cells, in grid order.
@@ -120,23 +187,19 @@ fn sample_directions(grid: CubeGrid) -> impl Iterator<Item = DVec3> {
 }
 
 /// The test planet of a seed on a grid: [`solid_elevation_m`] at every sample, salt water over
-/// what lies under nought, and [`strata`] under all of it, with no bend, erosion or strain
-/// known.
+/// what lies under nought, and its [`column`] under each.
 pub fn planet(name: &str, seed: u32, radius_m: u32, grid: CubeGrid) -> PlanetGround {
-    let solid_elevations_m: Vec<i16> = sample_directions(grid)
-        .map(|direction| solid_elevation_m(direction, seed))
+    let directions: Vec<DVec3> = sample_directions(grid).collect();
+    let solid_elevations_m: Vec<i16> = directions
+        .iter()
+        .map(|&direction| solid_elevation_m(direction, seed))
         .collect();
     let header = Header {
         name: name.to_owned(),
         seed,
         radius_m,
     };
-    let column_under = |sample: usize| {
-        (
-            ColumnState::default(),
-            strata(is_under_sea(solid_elevations_m[sample])),
-        )
-    };
+    let column_under = |sample: usize| column(directions[sample], seed, radius_m);
     PlanetGround::from_solid_elevations(
         header,
         grid,
@@ -184,18 +247,11 @@ pub fn write(
     let mut writer = PlanetWriter::begin(to, &header)?;
     writer.write_orbit(orbit)?;
     let mut ground = writer.begin_ground(layout)?;
-    let (land_strata, seabed_strata) = (strata(false), strata(true));
     ground.write_every_block(|id: BlockId, block: &mut Block| {
-        let mut column = Vec::with_capacity(land_strata.len() + 1);
-        for (_, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
-            column.clear();
-            column.extend_from_slice(if is_under_sea(solid_m) {
-                &seabed_strata
-            } else {
-                &land_strata
-            });
-            let elevation_m = cover_with_sea(solid_m, &mut column);
-            block.push(elevation_m, ColumnState::default(), &column)?;
+        for (direction, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
+            let (state, mut strata) = column(direction, seed, radius_m);
+            let elevation_m = cover_with_sea(solid_m, &mut strata);
+            block.push(elevation_m, state, &strata)?;
         }
         Ok(())
     })?;
@@ -262,6 +318,8 @@ mod tests {
                 "sample {sample}"
             );
             let column: Vec<Stratum> = planet.columns().column(sample).strata().collect();
+            let (state, under_the_ground) = super::column(direction, SEED, RADIUS_M);
+            assert_eq!(planet.columns().column(sample).state(), state);
             let has_soil = column
                 .iter()
                 .any(|stratum| stratum.setting == Some(Setting::Land));
@@ -269,11 +327,11 @@ mod tests {
                 sea += 1;
                 assert_eq!(planet.elevation_m(sample), 0);
                 assert_eq!(column[0].material, Some(Material::SALT_WATER));
-                assert_eq!(column[1..], strata(true));
+                assert_eq!(column[1..], under_the_ground);
                 assert!(!has_soil, "soil under the sea at sample {sample}");
             } else {
                 land += 1;
-                assert_eq!(column, strata(false));
+                assert_eq!(column, under_the_ground);
                 assert!(has_soil, "no soil on the land at sample {sample}");
             }
         }
@@ -375,13 +433,145 @@ mod tests {
         assert!(written.is_err() && file.is_empty());
     }
 
+    /// A planet small enough that its ground is steep: the same heights over a shorter way.
+    const SMALL_RADIUS_M: u32 = 166_886;
+
+    fn small_planet_columns() -> impl Iterator<Item = (DVec3, bool, ColumnState, Vec<Stratum>)> {
+        sample_directions(CubeGrid::new(32)).map(|direction| {
+            let (state, strata) = column(direction, SEED, SMALL_RADIUS_M);
+            let is_under_sea = is_under_sea(solid_elevation_m(direction, SEED));
+            (direction, is_under_sea, state, strata)
+        })
+    }
+
+    fn bed_thickness_m(strata: &[Stratum], material: Material) -> f32 {
+        strata
+            .iter()
+            .filter(|stratum| stratum.form == Some(Form::Solid) && stratum.material == Some(material))
+            .filter_map(|stratum| stratum.thickness_m)
+            .sum()
+    }
+
     #[test]
-    fn nothing_modelled_is_claimed() {
+    fn every_column_says_its_wear_its_bend_and_every_stratums_strain_and_no_rust() {
         let planet = test_planet();
         for column in planet.columns().iter() {
-            assert_eq!(column.state(), ColumnState::default());
-            assert!(column.strata().all(|stratum| stratum.strain.is_none()));
+            let state = column.state();
+            assert!(state.bend.is_some());
+            assert!(state.eroded_thickness_m.is_some() && state.erosion_rate_m_per_my.is_some());
+            let ground = column.strata().skip(column.water_strata_count());
+            assert!(ground.into_iter().all(|stratum| stratum.strain.is_some()));
         }
         assert!(!planet.columns().recorded_traits().rust);
+    }
+
+    #[test]
+    fn the_land_is_wearing_faster_where_it_is_steeper_and_the_sea_floor_not_at_all() {
+        let (mut slowest, mut fastest) = (f32::INFINITY, 0f32);
+        for (_, is_under_sea, state, _) in small_planet_columns() {
+            let rate = state.erosion_rate_m_per_my.unwrap();
+            if is_under_sea {
+                assert_eq!((rate, state.eroded_thickness_m), (0.0, Some(0.0)));
+            } else {
+                assert!(rate > 0.0 && state.eroded_thickness_m.unwrap() > 0.0);
+                (slowest, fastest) = (slowest.min(rate), fastest.max(rate));
+            }
+        }
+        assert!(fastest > 2.0 * slowest, "{slowest} to {fastest} m a million years");
+    }
+
+    #[test]
+    fn the_beds_are_thinner_by_what_was_worn_off_and_the_steepest_land_has_lost_a_whole_bed() {
+        let both_beds_m = SANDSTONE_THICKNESS_M + LIMESTONE_THICKNESS_M;
+        let (mut with_sandstone, mut without_sandstone) = (0, 0);
+        for (_, is_under_sea, state, strata) in small_planet_columns() {
+            let sandstone_m = bed_thickness_m(&strata, Material::SANDSTONE);
+            let limestone_m = bed_thickness_m(&strata, Material::LIMESTONE);
+            let eroded_m = state.eroded_thickness_m.unwrap();
+            assert_eq!(
+                sandstone_m + limestone_m,
+                (both_beds_m - eroded_m).max(0.0),
+                "{eroded_m} m worn off"
+            );
+            assert!(
+                limestone_m == LIMESTONE_THICKNESS_M || sandstone_m == 0.0,
+                "the lower bed worn under the upper"
+            );
+            if !is_under_sea {
+                if sandstone_m > 0.0 {
+                    with_sandstone += 1;
+                } else {
+                    without_sandstone += 1;
+                }
+            }
+        }
+        assert!(
+            with_sandstone > 0 && without_sandstone > 0,
+            "{with_sandstone} land columns with sandstone and {without_sandstone} without"
+        );
+    }
+
+    #[test]
+    fn the_soil_is_of_the_rock_the_wear_left_under_it() {
+        let mut soil_materials = BTreeSet::new();
+        for (_, is_under_sea, _, strata) in small_planet_columns() {
+            if !is_under_sea {
+                assert_eq!(strata[0].setting, Some(Setting::Land));
+                assert_eq!(strata[0].material, strata[1].material);
+                assert_eq!(strata[1].form, Some(Form::Solid));
+                soil_materials.insert(strata[0].material.map(Material::name));
+            }
+        }
+        assert!(soil_materials.len() > 1, "only {soil_materials:?}");
+    }
+
+    #[test]
+    fn the_older_rock_is_folded_under_high_broad_ground_and_stretched_under_low() {
+        let (mut folded, mut stretched) = (0, 0);
+        for (_, _, _, strata) in small_planet_columns() {
+            let basement = strata.last().unwrap();
+            let is_bed_of = |stratum: &&Stratum, material: Material| {
+                stratum.form == Some(Form::Solid) && stratum.material == Some(material)
+            };
+            let limestone = strata
+                .iter()
+                .find(|stratum| is_bed_of(stratum, Material::LIMESTONE));
+            if let Some(limestone) = limestone {
+                assert_eq!(
+                    (limestone.strain, limestone.event, limestone.event_age_my),
+                    (basement.strain, basement.event, basement.event_age_my)
+                );
+            }
+            let younger_rock = strata
+                .iter()
+                .filter(|stratum| is_bed_of(stratum, Material::SANDSTONE));
+            for stratum in younger_rock {
+                assert_eq!(stratum.strain, Some(UNSTRAINED));
+            }
+            match basement.event {
+                Some(Event::Folded) => folded += 1,
+                Some(Event::Stretched) => stretched += 1,
+                other => assert_eq!(
+                    (other, basement.strain, basement.event_age_my),
+                    (Some(Event::Nothing), Some(UNSTRAINED), None)
+                ),
+            }
+        }
+        assert!(folded > 0 && stretched > 0, "{folded} folded, {stretched} stretched");
+    }
+
+    #[test]
+    fn a_bends_axis_and_a_strains_lie_in_the_ground_and_are_of_length_one() {
+        let rounding = 2.0 * STORED_AXIS_STEP;
+        for (direction, _, state, strata) in small_planet_columns() {
+            let strain_axis = strata.last().unwrap().strain.unwrap().axis;
+            let axes = [Some(state.bend.unwrap().axis), Some(strain_axis)
+                .filter(|_| strata.last().unwrap().strain != Some(UNSTRAINED))];
+            for axis in axes.into_iter().flatten() {
+                let axis = DVec3::from(axis.map(f64::from));
+                assert!(axis.dot(direction).abs() < rounding, "{axis} out of the ground");
+                assert!((axis.length() - 1.0).abs() < rounding, "{axis} is not of length one");
+            }
+        }
     }
 }

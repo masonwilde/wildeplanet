@@ -723,13 +723,13 @@ one start of the year`).
 
 ### `test_planet`
 
-A planet for testing readers: noise over a sea at 0, the same strata under every cell but the
-soil, which only land has, under an orbit, with the climate the orbit and the ground give and
-the biome and root depth that climate grows.
+A planet for testing readers: noise over a sea at 0, the same beds under every cell, worn, bent
+and strained as the ground's shape says, with a soil only land has, under an orbit, with the
+climate the orbit and the ground give and the biome and root depth that climate grows.
 
 | Item | Does |
 |---|---|
-| `strata(under_sea: bool)` | the strata below, from the top down |
+| `column(direction, seed, radius_m)` | the `ColumnState` and the strata below, from the top down, before any sea |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
 | `planet(name, seed, radius_m, grid)` | the planet's ground as a `PlanetGround` |
 | `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
@@ -783,17 +783,34 @@ are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
 | `ET` | tundra | 0.29 |
 | `EF` | rock and ice | 0.00 |
 
-Recorded traits: `stony` and `carbon`. No bend, wear or strain.
+**The columns.** Recorded traits: `stony` and `carbon`.
 
-| Stratum | Material | Form | Thickness | Age | Setting | Event |
-|---|---|---|---|---|---|---|
-| soil, on land only | `sandstone` | `sandy loam` | 1.0 m | 0.01 My | `land` | `nothing` |
-| | `sandstone` | `solid` | 800.0 m | 120.0 My | `shelf` | `nothing` |
-| | `limestone` | `solid` | 400.0 m | 200.0 My | `shallow sea` | `folded`, 150.0 My |
-| basement | `granite` | `solid` | not known | 2,500.0 My | `craton` | `nothing` |
+| Stratum | Material | Form | Thickness | Age | Setting | Event | Strain |
+|---|---|---|---|---|---|---|---|
+| soil, on land only | that of the rock under it | `sandy loam` | 1.0 m | 0.01 My | `land` | `nothing` | 0 |
+| | `sandstone` | `solid` | 800.0 m less what is worn off | 120.0 My | `shelf` | `nothing` | 0 |
+| | `limestone` | `solid` | 400.0 m less what is worn off past the sandstone | 200.0 My | `shallow sea` | the older strain's, 150.0 My | the older strain |
+| basement | `granite` | `solid` | not known | 2,500.0 My | `craton` | the older strain's, 150.0 My | the older strain |
 
-The soil's traits are `stony` 1 and `carbon` 2. Ground under 0 gets `salt water` on top by
-`cover_with_sea`.
+The soil's traits are `stony` 1 and `carbon` 2. A bed worn away whole is left out. Ground
+under 0 gets `salt water` on top by `cover_with_sea`.
+
+Each value is worked out from the noise in one direction alone, its slope and curvature
+included, and nothing is run forward in time. Lengths are the planet's own, by its radius.
+
+| Value | From | How |
+|---|---|---|
+| `erosion_rate_m_per_my` | the ground's slope | Montgomery and Brandon 2002, equation 1, `E = E0 + K S / (1 − (S / Sc)²)` with its Figure 1's `E0` 0.05 mm/yr, `K` 0.6 mm/yr, `Sc` 40°, `S` the slope's tangent. Slopes over 33°, the steepest the figure's points reach, wear as 33°. 0 under the sea. Rounded to 1 m/My |
+| `eroded_thickness_m` | the rate | the rate × `BARE_MY`, 5 My, a guess. 0 under the sea. Taken off the top of the beds |
+| bend | each noise layer's curvature | a thin elastic plate, flat, 25 km thick (a guess), `E` 70 GPa, `ν` 0.25, crust 2,700 and mantle 3,300 kg/m³ (remembered): a layer of wavelength `λ`, two of its lattice steps, sags the plate by `1 / (1 + D k⁴ / (Δρ g))` of a floating column's sinking. The sharper curvature first, its direction the axis. Rounded to 2 figures |
+| the older strain | the first 2 noise layers, the broad ground | `ln(1 + H ρm / (ρm − ρc) / 35 km)` for broad ground `H` over 0. Over 0: shortened up the broad slope, the axis, `folded`. Under 0: stretched up the slope, stored as the amount across an axis lying across the slope, `stretched`. Rounded to 0.01, and `nothing` with no event age where that is 0 |
+
+- Each number of an axis is rounded to 1/64, so an axis is of length one to within that.
+- The second derivatives of the noise jump across its lattice planes, and the bend with them.
+- The noise has no valleys, so its slopes are lower than the paper's, which are means of a
+  10 m map's slopes over 10 km.
+- Not modelled: the planet's roundness and the sea's weight in the bend, and anything that
+  holds a small planet's ground up but a root in the strain.
 
 ## Examples
 
@@ -823,6 +840,11 @@ whole file. `--seed <n>` (1), `--radius-m <m>` (166886), `--cells <n>` (8192).
 land's share and mean height of a ground up to 1,024 cells a face, the mean temperature and rain
 of the planet and of each 15° of latitude, the share of the climate grid in each Köppen group,
 and the land's share in each biome with its mean root depth.
+
+**`column_summary <planet.wp>`** prints what a planet's columns say for reading by eye: the
+land's share, the least, mean and most of the land's wearing rate and thickness worn off, the
+land's share by top rock, the plate's sharper bend, the deepest rock's strain, and the columns'
+share by the deepest rock's event. It holds the whole ground.
 
 **`block_sizes`** rewrites a planet in memory with each block side and prints, for each, the bytes
 of its surfaces and two bands, the file's bytes, and the time to read a block to the surface, the
@@ -859,16 +881,41 @@ default layout.
 
 | Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes |
 |---|---|---|---|---|---|---|---|---|---|
-| 128 | 2,313,139 | 0.2 | 165,283 | 172,441 | 13,080 | 962,531 | 979,658 | 8,165 | 9,841 |
-| 8,192 | 330,214,125 | 25.1 | 118,396,275 | 149,673,362 | 53,575,680 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
+| 128 | 3,502,377 | 0.2 | 165,283 | 877,855 | 496,727 | 962,531 | 979,658 | 8,165 | 9,841 |
+| 1,024 | 38,789,468 | 1.0 | 8,113,192 | 20,860,267 | 7,604,473 | 962,531 | 979,658 | 110,697 | 138,960 |
+| 8,192 | 632,400,609 | 41.6 | 118,396,275 | 351,505,499 | 153,611,257 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
 
-- The climate is on 128 cells a face under both grounds, so its two fields are the same
+- Before the columns held wear, bend and strain, band 0 was 172,441 bytes at 128 a face and
+  149,673,362 at 8,192, band 1 13,080 and 53,575,680, and the file at 8,192 was 330,214,125
+  bytes written in 25.1 s. The values add 12.1 bytes a column at 128 a face, 0.75 at 8,192
+  (worked out), since nearer neighbours round to the same numbers more often.
+- The climate is on 128 cells a face under every ground, so its two fields are the same
   bytes. Each is 2,359,296 bytes before deflation and packs to 41 % of that: at 128 a face
-  the climate is 84 % of the file (worked out).
+  the climate is 55 % of the file (worked out).
 - At 8,192 a face a block of `biome` averages 28 bytes and one of `root_depth` 35 (worked out,
   over 98,304 blocks).
 - The biome and the root depth are each a pass of their own over the noise and the climate.
   The passes are timed apart below.
+
+**The columns of that planet**, read with `column_summary` from the file at 1,024 cells a
+face, measured 2026-12-14. 48.8 % of its columns are land.
+
+| | Least | Mean | Most |
+|---|---|---|---|
+| land wearing now, m/My | 50 | 86 | 197 |
+| land worn off, m | 250 | 430 | 985 |
+| the plate's sharper bend, 1/m | −5.1e-7 | 5.4e-9 | 5.4e-7 |
+| the deepest rock's strain | −0.68 | −0.019 | 0.43 |
+
+- 99.9 % of the land has `sandstone` as its top rock and 0.1 % `limestone`. `granite` shows
+  nowhere: that takes 1,200 m worn off, 240 m/My for 5 My (worked out).
+- 197 m/My is ground sloping 0.23, 13° (worked out from the law).
+- The widest layer, 167 km in wavelength, sags the plate by 2.9 % of a floating column's
+  sinking, so the bend is that of a sag of about 340 m (worked out), where a plate 25 km
+  thick sags by half at 400 km.
+- The deepest rock is `folded` under 48.5 % of columns, `stretched` under 49.5 % and
+  `nothing` under 2.0 %. The strain cannot pass −0.94 and 0.48, the broad ground's 3,871 m
+  either way (worked out).
 
 **The climate of that planet**, read with `climate_summary` from the file at 512 cells a face,
 measured 2026-12-14. The ground is 49.3 % land standing 935 m on average.

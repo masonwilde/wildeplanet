@@ -1,6 +1,6 @@
 //! Writes the test planet (`wildeplanet_format::test_planet`) as a `.wp` file: noisy ground over
-//! a sea at nought, the same strata under every sample, less the soil under the sea, under an
-//! orbit, with the climate the two give and the biome and root depth it grows on the land. It
+//! a sea at nought, the same beds under every sample, worn, bent and strained as the ground's
+//! shape says, with a soil on the land, under an orbit, with the climate the two give and the biome and root depth it grows on the land. It
 //! is written a block at a time, so a grid fits in memory however wide, up to the blocks a
 //! file's directory lists (`GroundLayout::new` says how many).
 //!
