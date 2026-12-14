@@ -801,7 +801,7 @@ included, and nothing is run forward in time. Lengths are the planet's own, by i
 | Value | From | How |
 |---|---|---|
 | `erosion_rate_m_per_my` | the ground's slope | Montgomery and Brandon 2002, equation 1, `E = E0 + K S / (1 − (S / Sc)²)` with its Figure 1's `E0` 0.05 mm/yr, `K` 0.6 mm/yr, `Sc` 40°, `S` the slope's tangent. Slopes over 33°, the steepest the figure's points reach, wear as 33°. 0 under the sea. Rounded to 1 m/My |
-| `eroded_thickness_m` | the rate | the rate × `BARE_MY`, 5 My, a guess. 0 under the sea. Taken off the top of the beds |
+| `eroded_thickness_m` | the rate | the rate × `BARE_MY`, 15 My, a guess. 0 under the sea. Taken off the top of the beds |
 | bend | each noise layer's curvature | a thin elastic plate, flat, 25 km thick (a guess), `E` 70 GPa, `ν` 0.25, crust 2,700 and mantle 3,300 kg/m³ (remembered): a layer of wavelength `λ`, two of its lattice steps, sags the plate by `1 / (1 + D k⁴ / (Δρ g))` of a floating column's sinking. The sharper curvature first, its direction the axis. Rounded to 2 figures |
 | the older strain | the first 2 noise layers, the broad ground | `ln(1 + H ρm / (ρm − ρc) / 35 km)` for broad ground `H` over 0. Over 0: shortened up the broad slope, the axis, `folded`. Under 0: stretched up the slope, stored as the amount across an axis lying across the slope, `stretched`. Rounded to 0.01, and `nothing` with no event age where that is 0 |
 
@@ -881,14 +881,16 @@ default layout.
 
 | Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes |
 |---|---|---|---|---|---|---|---|---|---|
-| 128 | 3,502,377 | 0.2 | 165,283 | 877,855 | 496,727 | 962,531 | 979,658 | 8,165 | 9,841 |
-| 1,024 | 38,789,468 | 1.0 | 8,113,192 | 20,860,267 | 7,604,473 | 962,531 | 979,658 | 110,697 | 138,960 |
-| 8,192 | 632,400,609 | 41.6 | 118,396,275 | 351,505,499 | 153,611,257 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
+| 128 | 3,637,424 | 0.2 | 165,283 | 1,161,205 | 348,360 | 962,531 | 979,658 | 8,165 | 9,841 |
+| 1,024 | 40,354,631 | 0.9 | 8,113,192 | 24,859,586 | 5,165,027 | 962,531 | 979,658 | 110,697 | 138,960 |
+| 8,192 | 638,719,401 | 40.5 | 118,396,275 | 414,321,573 | 96,950,978 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
 
 - Before the columns held wear, bend and strain, band 0 was 172,441 bytes at 128 a face and
   149,673,362 at 8,192, band 1 13,080 and 53,575,680, and the file at 8,192 was 330,214,125
-  bytes written in 25.1 s. The values add 12.1 bytes a column at 128 a face, 0.75 at 8,192
+  bytes written in 25.1 s. The values add 13.5 bytes a column at 128 a face, 0.76 at 8,192
   (worked out), since nearer neighbours round to the same numbers more often.
+- Most land has lost its beds, so the strained basement lies in band 0 under it and band 1
+  holds one stratum there, not three.
 - The climate is on 128 cells a face under every ground, so its two fields are the same
   bytes. Each is 2,359,296 bytes before deflation and packs to 41 % of that: at 128 a face
   the climate is 55 % of the file (worked out).
@@ -903,12 +905,13 @@ face, measured 2026-12-14. 48.8 % of its columns are land.
 | | Least | Mean | Most |
 |---|---|---|---|
 | land wearing now, m/My | 50 | 86 | 197 |
-| land worn off, m | 250 | 430 | 985 |
+| land worn off, m | 750 | 1,289 | 2,955 |
 | the plate's sharper bend, 1/m | −5.1e-7 | 5.4e-9 | 5.4e-7 |
 | the deepest rock's strain | −0.68 | −0.019 | 0.43 |
 
-- 99.9 % of the land has `sandstone` as its top rock and 0.1 % `limestone`. `granite` shows
-  nowhere: that takes 1,200 m worn off, 240 m/My for 5 My (worked out).
+- 57.9 % of the land has `granite` as its top rock, 41.2 % `limestone` and 0.8 %
+  `sandstone`. Over 15 My the sandstone's 800 m is gone where the land wears faster than
+  53 m/My and the limestone under it faster than 80 m/My (worked out), and the mean is 86.
 - 197 m/My is ground sloping 0.23, 13° (worked out from the law).
 - The widest layer, 167 km in wavelength, sags the plate by 2.9 % of a floating column's
   sinking, so the bend is that of a sag of about 340 m (worked out), where a plate 25 km

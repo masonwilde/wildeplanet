@@ -29,7 +29,7 @@ const MAX_FITTED_SLOPE_DEG: f64 = 33.0;
 
 /// How long the land has stood bare, in millions of years. A guess, and the one length of time
 /// the whole planet's wear is counted over.
-const BARE_MY: f64 = 5.0;
+const BARE_MY: f64 = 15.0;
 
 /// The step a rate is rounded to before it is stored, in metres a million years, and the step
 /// a thickness worn off is: coarse enough that neighbouring columns store the same bytes.
