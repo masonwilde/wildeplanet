@@ -11,6 +11,8 @@ Pages to look at a `.wp` planet file on. Crate `preview/`, reading through `wild
 | `--out` | where the page goes | the planet's path with `.html` |
 | `--cells` | cells a face side the globe is drawn with, never more than the planet has | 512 |
 
+`just view <planet.wp> [cells]` writes the page beside the planet and opens it with `xdg-open`.
+
 Writes one HTML file with everything in it. It opens from disk with no server and no network,
 in a browser with WebGL 2 and `DecompressionStream`.
 
