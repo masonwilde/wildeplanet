@@ -1067,7 +1067,9 @@ ground's if narrower, so a wider ground has the same rivers and lakes.
   inward from the sea, lowest ground first (priority flood). Every land cell reaches the sea.
 - The flood stands over a cell where it had to rise over the cell's ground to reach it. Cells
   it stands over at one level, joined by their sides, are a lake where there are more than
-  `MIN_LAKE_CELLS` (4, a guess and a knob) of them.
+  `MIN_LAKE_CELLS` (4, a guess and a knob) of them and at least `MIN_RIVER_FLOW_M3_PER_S`
+  (1 m³/s) would leave it full: the rain on it and all that runs into it. A hollow fed less
+  stays dry and drains as the flood found it.
   - The lake drains by one cell, the first of its cells the flood reached. Any other of its
     cells that drained out of it is made to drain to that one, so one river leaves a lake.
   - Its water stands as high as its rim.
@@ -1078,9 +1080,8 @@ ground's if narrower, so a wider ground has the same rivers and lakes.
     inside it that stands over the water is an island.
   - A river that reaches it ends at the middle of the first of its cells, with its bed no
     higher than the water.
-  - Where 1 m³/s or more leaves it, a reach begins at the middle of its last cell with its
-    bed at the water's height and runs on over the rim. A lake that less leaves has no
-    reach leaving it.
+  - A reach begins at the middle of its last cell with its bed at the water's height and runs
+    on over the rim, so every river runs on through its lakes to the sea.
   - Its water is not on the ground's columns, which are as they would be without it.
   - The rain on it and on what drains to it all runs on: nothing is taken for evaporation.
 - A smaller hollow has no lake and is crossed as before, by a gorge.
@@ -1316,6 +1317,10 @@ default layout.
   `water` 292,691, inflating to 1,159,808, 8,908 bytes less: 742 fewer points of 12 bytes,
   where two sides running one after the other shared a point at the middle of a cell standing
   just at the water's height.
+- With only fed lakes (measured the same day): 130 lakes, every one with a river leaving, 114
+  reaches flowing into them, the highest at 2,538 m where it was 3,491. The 146 hollows that
+  less than 1 m³/s would leave are dry. 375 reaches of 6,924 points to 182 mouths, 3,935 km.
+  The file is 45,575,064 bytes, `water` 235,877 and `drains_to` 62,380.
   - `water` inflates to 1,168,716 bytes (worked out and matching: 143,112 of reaches,
     154,920 of bodies, 786,440 of the index's two lists of starts, 84,244 of its 11,086
     reach listings and 9,975 body listings).

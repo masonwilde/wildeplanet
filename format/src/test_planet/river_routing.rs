@@ -228,7 +228,7 @@ fn bounding_lines(
     lines
 }
 
-/// A hollow of the land that holds a lake.
+/// A hollow of the land, and the lake it holds where it is fed.
 struct Lake {
     /// The lake's cell the water leaves by, over the hollow's rim.
     last_cell: usize,
@@ -237,22 +237,76 @@ struct Lake {
     cells: Vec<usize>,
 }
 
-/// The lakes of the land: each stretch of ground the flood stands over at one level, of more
-/// than [`MIN_LAKE_CELLS`] cells joined by their sides. Gives too the lake each cell lies in,
-/// [`NO_LAKE`] for none.
+/// How much water runs through each cell: what runs off it and off every cell that drains to
+/// it, in cubic metres a second.
+fn flows_m3_per_s(drainage: &Drainage, runoff_m3_per_s: &[f64]) -> Vec<f64> {
+    let mut flow_m3_per_s = runoff_m3_per_s.to_vec();
+    for &cell in drainage.land_from_the_sea_up.iter().rev() {
+        flow_m3_per_s[drainage.downstream[cell as usize] as usize] += flow_m3_per_s[cell as usize];
+    }
+    flow_m3_per_s
+}
+
+/// The lakes of the land: each of the [`hollows`] that at least [`MIN_RIVER_FLOW_M3_PER_S`]
+/// leaves once it is full, the rain on it and all that runs into it. A hollow fed less stays
+/// dry. Gives too the lake each cell lies in, [`NO_LAKE`] for none.
 ///
 /// A lake's cells are made to drain by one cell, the first of them the flood reached: every
-/// other of its cells that drained out of the lake drains to that one.
+/// other of its cells that drained out of the lake drains to that one. A hollow left dry
+/// drains as the flood had it, which can send some of its water another way than its lake
+/// would have, so the hollows are weighed again until every one kept is fed.
 fn lakes(
     grid: CubeGrid,
     places: &[(Face, u32, u32)],
     heights_m: &[i16],
+    runoff_m3_per_s: &[f64],
     drainage: &mut Drainage,
 ) -> (Vec<Lake>, Vec<u32>) {
+    let mut lakes = hollows(grid, places, heights_m, drainage);
+    let flooded_downstream = drainage.downstream.clone();
+    loop {
+        drainage.downstream.copy_from_slice(&flooded_downstream);
+        let lake_of = drain_each_by_its_last_cell(&lakes, drainage);
+        let flow_m3_per_s = flows_m3_per_s(drainage, runoff_m3_per_s);
+        let weighed_count = lakes.len();
+        lakes.retain(|lake| flow_m3_per_s[lake.last_cell] >= MIN_RIVER_FLOW_M3_PER_S);
+        if lakes.len() == weighed_count {
+            return (lakes, lake_of);
+        }
+    }
+}
+
+/// Makes every cell of each lake that drains out of it drain by the lake's last cell, and
+/// gives the lake each cell lies in, [`NO_LAKE`] for none.
+fn drain_each_by_its_last_cell(lakes: &[Lake], drainage: &mut Drainage) -> Vec<u32> {
+    let mut lake_of = vec![NO_LAKE; drainage.downstream.len()];
+    for (number, lake) in lakes.iter().enumerate() {
+        lake.cells
+            .iter()
+            .for_each(|&cell| lake_of[cell] = number as u32);
+    }
+    for (number, lake) in lakes.iter().enumerate() {
+        for &cell in &lake.cells {
+            let drains_out = lake_of[drainage.downstream[cell] as usize] != number as u32;
+            if drains_out && cell != lake.last_cell {
+                drainage.downstream[cell] = lake.last_cell as u32;
+            }
+        }
+    }
+    lake_of
+}
+
+/// The hollows that could hold a lake: each stretch of ground the flood stands over at one
+/// level, of more than [`MIN_LAKE_CELLS`] cells joined by their sides.
+fn hollows(
+    grid: CubeGrid,
+    places: &[(Face, u32, u32)],
+    heights_m: &[i16],
+    drainage: &Drainage,
+) -> Vec<Lake> {
     let level_m = &drainage.level_m;
     let is_flooded = |cell: usize| level_m[cell] > heights_m[cell];
     let mut lakes = Vec::new();
-    let mut lake_of = vec![NO_LAKE; heights_m.len()];
     let mut is_looked_at = vec![false; heights_m.len()];
     for &first_cell in &drainage.land_from_the_sea_up {
         let first_cell = first_cell as usize;
@@ -275,9 +329,6 @@ fn lakes(
             }
         }
         if cells.len() > MIN_LAKE_CELLS {
-            cells
-                .iter()
-                .for_each(|&cell| lake_of[cell] = lakes.len() as u32);
             lakes.push(Lake {
                 last_cell: first_cell,
                 level_m: level_m[first_cell],
@@ -285,16 +336,7 @@ fn lakes(
             });
         }
     }
-    for lake in &lakes {
-        let number = lake_of[lake.last_cell];
-        for &cell in &lake.cells {
-            let drains_out = lake_of[drainage.downstream[cell] as usize] != number;
-            if drains_out && cell != lake.last_cell {
-                drainage.downstream[cell] = lake.last_cell as u32;
-            }
-        }
-    }
-    (lakes, lake_of)
+    lakes
 }
 
 /// Where a lake's outline crosses from a cell of the lake to the cell beyond: where the ground,
@@ -415,18 +457,14 @@ pub fn routed_water(
     );
 
     let mut drainage = drainage(grid, &places, &heights_m);
-    let (lakes, lake_of) = lakes(grid, &places, &heights_m, &mut drainage);
+    let (lakes, lake_of) = lakes(grid, &places, &heights_m, &runoff_m3_per_s, &mut drainage);
+    let flow_m3_per_s = flows_m3_per_s(&drainage, &runoff_m3_per_s);
     let Drainage {
         downstream,
         land_from_the_sea_up,
         ..
     } = &drainage;
     let land_from_the_tops_down = || land_from_the_sea_up.iter().rev().map(|&cell| cell as usize);
-
-    let mut flow_m3_per_s = runoff_m3_per_s;
-    for cell in land_from_the_tops_down() {
-        flow_m3_per_s[downstream[cell] as usize] += flow_m3_per_s[cell];
-    }
     let is_in_a_lake = |cell: usize| lake_of[cell] != NO_LAKE;
     let carries_a_river = |cell: usize| flow_m3_per_s[cell] >= MIN_RIVER_FLOW_M3_PER_S;
     let is_river =
@@ -672,6 +710,17 @@ mod tests {
             }
         }
         assert!(joined > 0, "no reach flows into another");
+    }
+
+    #[test]
+    fn every_lake_is_fed_a_rivers_worth_of_water_and_a_river_leaves_it() {
+        let water = rivers_of(3);
+        assert!(!water.bodies.is_empty(), "no lakes");
+        for body in &water.bodies {
+            let outlet = body.outlet.expect("an unfed lake");
+            let leaving = water.reaches[outlet as usize].points[0].flow_m3_per_s;
+            assert!(f64::from(leaving) >= MIN_RIVER_FLOW_M3_PER_S);
+        }
     }
 
     #[test]
