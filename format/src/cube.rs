@@ -169,6 +169,22 @@ impl CubeGrid {
         (face.index() * cells_per_side + row as usize) * cells_per_side + column as usize
     }
 
+    /// The face, row and column of the sample that stands at a place in grid order, which
+    /// [`Self::sample_index`] gives back.
+    ///
+    /// # Panics
+    ///
+    /// For a place past the grid's last sample.
+    pub fn sample_at(self, index: usize) -> (Face, u32, u32) {
+        let side = self.cells_per_side as usize;
+        let (face, within_face) = (index / (side * side), index % (side * side));
+        (
+            Face::ALL[face],
+            (within_face / side) as u32,
+            (within_face % side) as u32,
+        )
+    }
+
     /// The direction out through the middle of a face's cell.
     pub fn sample_direction(self, face: Face, row: u32, column: u32) -> DVec3 {
         self.direction_at(face, f64::from(column) + 0.5, f64::from(row) + 0.5)
@@ -356,6 +372,14 @@ mod tests {
         Face::ALL.into_iter().flat_map(move |face| {
             (0..n).flat_map(move |row| (0..n).map(move |column| (face, row, column)))
         })
+    }
+
+    #[test]
+    fn a_sample_is_found_again_from_its_place_in_grid_order() {
+        for (face, row, column) in every_sample() {
+            let index = GRID.sample_index(face, row, column);
+            assert_eq!(GRID.sample_at(index), (face, row, column));
+        }
     }
 
     #[test]

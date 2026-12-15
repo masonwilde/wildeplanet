@@ -16,7 +16,9 @@ Pages to look at a `.wp` planet file on. Crate `preview/`, reading through `wild
 Writes one HTML file with everything in it. It opens from disk with no server and no network,
 in a browser with WebGL 2 and `DecompressionStream`.
 
-The planet's ground is held whole (`PlanetGround`), so planets up to about 1,024 cells a face.
+The ground and each field are read a block at a time, and only the columns and values the
+globe draws are kept (`PlanetGround::read_sampled`, `FieldReader::read_sampled`), so a planet
+of any width is shown. Every block is still inflated once.
 
 ### The page
 
@@ -76,6 +78,17 @@ Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a 
 is 8,228,226 bytes with 14 layers and the lines of 369 reaches, four to a segment. It was
 7,659,458 with one line a segment. With lakes it is 8,261,827 bytes: the lines of 376 reaches
 and the 12,634 sides of 276 outlines.
+
+The same day, release build, 16 threads, peak memory and time to write the page:
+
+| Planet | Drawn at | Peak memory | Time |
+|---|---|---|---|
+| 1,024 cells a face, 45,646,412 bytes | 512 | 856 MB | 2.4 s |
+| 8,192 cells a face, 723,286,939 bytes | 512 | 926 MB | 5.8 s |
+| 8,192 cells a face | 128 | 257 MB | 3.5 s |
+
+Reading the ground whole, as the program did before, the first row took 2,278 MB and 3.5 s
+and wrote the same page byte for byte.
 
 ### Loose
 

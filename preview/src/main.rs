@@ -2,7 +2,8 @@
 //! with the mouse, coloured by its height or by one of the layers its columns and fields give.
 //! The page is one file with everything in it and opens from disk.
 //!
-//! It holds the planet's whole ground, so it is for planets up to about 1,024 cells a face.
+//! It reads the planet a block at a time and holds only the columns and values it draws, so
+//! a planet of any width is shown.
 
 mod globe;
 mod layer;
@@ -13,7 +14,7 @@ use std::io::{self, BufReader};
 use std::path::PathBuf;
 
 use clap::Parser;
-use wildeplanet_format::field::Field;
+use wildeplanet_format::field::{Field, FieldReader};
 use wildeplanet_format::planet::{PlanetReader, SectionKind};
 use wildeplanet_format::planet_ground::PlanetGround;
 
@@ -34,8 +35,9 @@ struct Args {
     cells: u32,
 }
 
-/// Every field a planet file holds, and its water, none of them for a file with none.
-fn fields_and_water(path: &PathBuf) -> io::Result<(Vec<Field>, Water)> {
+/// Every field a planet file holds, each sampled no wider than `cells_per_side`, and its
+/// water, none of them for a file with none.
+fn fields_and_water(path: &PathBuf, cells_per_side: u32) -> io::Result<(Vec<Field>, Water)> {
     let mut planet = PlanetReader::open(BufReader::new(fs::File::open(path)?))?;
     let names: Vec<String> = planet
         .entries()
@@ -43,9 +45,12 @@ fn fields_and_water(path: &PathBuf) -> io::Result<(Vec<Field>, Water)> {
         .filter(|entry| entry.kind == SectionKind::Field)
         .map(|entry| entry.name.clone())
         .collect();
+    let file = fs::File::open(path)?;
     let mut fields = Vec::with_capacity(names.len());
     for name in names {
-        fields.extend(planet.read_field(&name)?);
+        if let Some(field) = FieldReader::open(&file, &name)? {
+            fields.push(field.read_sampled(cells_per_side)?);
+        }
     }
     Ok((fields, planet.water()?.unwrap_or_default()))
 }
@@ -55,8 +60,8 @@ fn main() -> io::Result<()> {
     let out = args
         .out
         .unwrap_or_else(|| args.planet.with_extension("html"));
-    let ground = PlanetGround::read(BufReader::new(fs::File::open(&args.planet)?))?;
-    let (fields, water) = fields_and_water(&args.planet)?;
+    let ground = PlanetGround::read_sampled(fs::File::open(&args.planet)?, args.cells)?;
+    let (fields, water) = fields_and_water(&args.planet, args.cells)?;
     let globe = Globe::new(&ground, &fields, args.cells).with_water(&water);
     let page = page::page(&ground.header, &globe)?;
     fs::write(&out, &page)?;

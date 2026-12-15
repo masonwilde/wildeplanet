@@ -130,6 +130,32 @@ fn a_planet_of_several_fields_reads_back_the_same_whole_through_either_reader() 
 }
 
 #[test]
+fn a_sampled_field_holds_the_fields_own_numbers_at_each_samples_middle_in_every_layer() {
+    for field in [elevation(), temperature()] {
+        let name = &field.description().name;
+        let file = file_of_fields(std::slice::from_ref(&field));
+        let reader = FieldReader::open(file, name).unwrap().unwrap();
+        let own_side = field.description().grid().cells_per_side();
+        for cells_per_side in [1, 2, own_side, 2 * own_side] {
+            let sampled = reader.read_sampled(cells_per_side).unwrap();
+            let grid = sampled.description().grid();
+            assert_eq!(grid, CubeGrid::new(cells_per_side.min(own_side)));
+            assert_eq!(sampled.description().unit, field.description().unit);
+            for layer in 0..field.description().layer_count as usize {
+                for sample in 0..grid.sample_count() {
+                    let (face, row, column) = grid.sample_at(sample);
+                    let middle = grid.sample_direction(face, row, column);
+                    let source = field.description().grid();
+                    let (face, row, column) = source.sample_containing(middle);
+                    let source = source.sample_index(face, row, column);
+                    assert_eq!(sampled.value(layer, sample), field.value(layer, source));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_field_is_read_with_the_bytes_of_every_other_section_spoiled() {
     let fields = [elevation(), temperature(), biome()];
     let mut bytes = file_of_fields(&fields);

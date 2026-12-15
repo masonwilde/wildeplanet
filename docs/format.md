@@ -718,6 +718,7 @@ re-exported at the crate root.
 | `CubeGrid::power_of_two_side_for(radius_m, max_cell_width_m)` | the coarsest power of two grid whose cells are no wider |
 | `.max_cell_width_m(radius_m)` | the widest cell's width |
 | `.sample_index(face, row, column)` | the sample's place in grid order |
+| `.sample_at(index)` | the face, row and column of the sample at a place in grid order. Panics past the last |
 | `.sample_direction(face, row, column)`, `.direction_at(face, u, v)` | a direction from the centre |
 | `.face_and_coordinates(dir)`, `.face_coordinates(face, dir)` | the face and `(u, v)` a direction falls at |
 | `.sample_containing(dir)` | the `(face, row, column)` of the cell a direction falls in |
@@ -909,6 +910,7 @@ where each block lies. Every read is through `&self`.
 | `.read_block(BlockId)` | the block's `Values`: layer after layer, each in the block's cell order |
 | `.read_tile(Tile, on_patch)` | the tile's cells as one `FieldPatch { face, first_row, first_column, row_count, column_count, values }` a block, in block order, each layer row by row |
 | `.read_field()` | the whole `Field` |
+| `.read_sampled(cells_per_side)` | a `Field` on a grid that wide, or the field's own if no wider: each sample holds the field's stored numbers at the sample's middle, in every layer. Holds a block a thread, never the field. Needs a reader threads can share |
 
 **Writing.**
 
@@ -1020,6 +1022,7 @@ one start of the year`).
 | `.with_layout(layout)` | the same ground cut another way |
 | `.write(impl Write)` | a file of the ground alone |
 | `PlanetGround::read(impl Read + Seek)`, `PlanetGround::read_at(impl ReadAt)` | the whole ground |
+| `PlanetGround::read_sampled(impl ReadAt + Sync, cells_per_side)` | a ground on a grid that wide, or the planet's own if no wider: each cell holds the planet's elevation and column at the cell's middle, no blend. Holds a block a thread and the columns taken, never the planet. Inflates every block a cell's middle falls in |
 | `.header`, `.grid()`, `.layout()`, `.columns()` | |
 | `.elevation_m(sample)` | the column's top, `i16` |
 | `.solid_elevation_m(sample)` | the top less the column's water strata, `f32` |

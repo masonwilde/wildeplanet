@@ -5,10 +5,11 @@
 use std::io::{self, Read, Seek, Write};
 use std::sync::Arc;
 
-use crate::blocks::BlockId;
+use crate::blocks::{BlockId, SampledCell, sampled_cells};
 use crate::bytes::malformed;
 use crate::columns::{ColumnState, Columns, RecordedTraits, Stratum};
 use crate::cube::{CubeGrid, Face};
+use crate::deflate::{map_in_parallel, thread_count};
 use crate::ground::{Block, Depth, GroundLayout, GroundReader};
 use crate::material::{Form, Material};
 use crate::planet::{Header, PlanetWriter};
@@ -167,6 +168,62 @@ impl PlanetGround {
         PlanetGround::new(reader.header().clone(), layout, elevation_m, columns)
     }
 
+    /// Reads a planet's ground onto a grid of `cells_per_side`, or onto its own where that is
+    /// no wider: each cell takes the planet's elevation and column at the cell's middle, a
+    /// real column and no blend of several.
+    ///
+    /// It holds a block a thread and the columns taken, never the planet, so a planet too
+    /// large to hold is looked at this way. Every block a cell's middle falls in is inflated
+    /// whole, which for a grid as wide as the planet's blocks are many is every block.
+    pub fn read_sampled(from: impl ReadAt + Sync, cells_per_side: u32) -> io::Result<PlanetGround> {
+        let reader = GroundReader::open(from)?;
+        let source = reader.layout();
+        let (grid, taken) = sampled_cells(source.blocks, cells_per_side)?;
+        let taken_by_block: Vec<&[SampledCell]> = taken
+            .chunk_by(|one, next| one.block_index == next.block_index)
+            .collect();
+        let read_block = |_: &mut (), taken: &&[SampledCell]| -> io::Result<(Vec<i16>, Columns)> {
+            let patch = reader.read_block(taken[0].block, Depth::Full)?;
+            let block_columns = patch
+                .columns
+                .as_ref()
+                .expect("a block read whole has its columns");
+            let mut elevation_m = Vec::with_capacity(taken.len());
+            let mut columns = Columns::new(Arc::clone(&source.names), source.recorded_traits);
+            for taken in *taken {
+                elevation_m.push(patch.surface.elevation_m[taken.cell]);
+                let column = block_columns.column(taken.cell);
+                columns.extend_strata(block_columns, column.strata_range());
+                columns.end_column(column.state())?;
+            }
+            Ok((elevation_m, columns))
+        };
+        let blocks_taken = map_in_parallel(&taken_by_block, thread_count(), || (), read_block)
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()?;
+
+        let mut place_of = vec![(0, 0); grid.sample_count()];
+        for (block, taken) in taken_by_block.iter().enumerate() {
+            for (place, taken) in taken.iter().enumerate() {
+                place_of[taken.sample] = (block, place);
+            }
+        }
+        let layout = GroundLayout {
+            names: Arc::clone(&source.names),
+            ..GroundLayout::new(grid, source.recorded_traits)
+        };
+        let mut elevation_m = Vec::with_capacity(grid.sample_count());
+        let mut columns = Columns::new(Arc::clone(&layout.names), layout.recorded_traits);
+        for (block, place) in place_of {
+            let (block_elevation_m, block_columns) = &blocks_taken[block];
+            elevation_m.push(block_elevation_m[place]);
+            let column = block_columns.column(place);
+            columns.extend_strata(block_columns, column.strata_range());
+            columns.end_column(column.state())?;
+        }
+        PlanetGround::new(reader.header().clone(), layout, elevation_m, columns)
+    }
+
     pub fn grid(&self) -> CubeGrid {
         self.layout.grid()
     }
@@ -276,6 +333,58 @@ mod tests {
         ground.write(&mut bytes).unwrap();
         assert_eq!(PlanetGround::read(Cursor::new(&bytes)).unwrap(), ground);
         assert_eq!(PlanetGround::read_at(bytes).unwrap(), ground);
+    }
+
+    /// Ground of eight cells a side in blocks of four, no two cells standing as high.
+    fn ground_in_several_blocks() -> PlanetGround {
+        const CELLS_PER_SIDE: u32 = 8;
+        const BLOCK_SIDE: u32 = 4;
+        let grid = CubeGrid::new(CELLS_PER_SIDE);
+        let solid_elevation_m: Vec<i16> = (0..grid.sample_count() as i16)
+            .map(|sample| sample - LOWEST_M.abs())
+            .collect();
+        let ground = PlanetGround::from_solid_elevations(
+            header(),
+            grid,
+            RecordedTraits::default(),
+            &solid_elevation_m,
+            |_| (ColumnState::default(), vec![limestone()]),
+        )
+        .unwrap();
+        let layout = GroundLayout::new(grid, RecordedTraits::default()).with_block_side(BLOCK_SIDE);
+        ground.with_layout(layout).unwrap()
+    }
+
+    #[test]
+    fn a_sampled_cell_holds_the_planets_own_ground_at_its_middle() {
+        let whole = ground_in_several_blocks();
+        let mut bytes = Vec::new();
+        whole.write(&mut bytes).unwrap();
+        for cells_per_side in [1, 2, 8] {
+            let sampled = PlanetGround::read_sampled(bytes.clone(), cells_per_side).unwrap();
+            let grid = sampled.grid();
+            assert_eq!(grid, CubeGrid::new(cells_per_side));
+            for sample in 0..grid.sample_count() {
+                let (face, row, column) = grid.sample_at(sample);
+                let middle = grid.sample_direction(face, row, column);
+                let (face, row, column) = whole.grid().sample_containing(middle);
+                let source = whole.grid().sample_index(face, row, column);
+                assert_eq!(sampled.elevation_m(sample), whole.elevation_m(source));
+                let strata = |ground: &PlanetGround, sample: usize| {
+                    ground.columns().column(sample).strata().collect::<Vec<_>>()
+                };
+                assert_eq!(strata(&sampled, sample), strata(&whole, source));
+            }
+        }
+    }
+
+    #[test]
+    fn a_planet_sampled_wider_than_it_is_keeps_its_own_width() {
+        let whole = ground_in_several_blocks();
+        let mut bytes = Vec::new();
+        whole.write(&mut bytes).unwrap();
+        let sampled = PlanetGround::read_sampled(bytes, 64).unwrap();
+        assert_eq!(sampled.grid(), whole.grid());
     }
 
     #[test]

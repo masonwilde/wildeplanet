@@ -567,7 +567,10 @@ mod tests {
             }
         }
         assert!(flowed_into > 0 && left > 0, "{flowed_into} in, {left} out");
-        assert!(rims_at_the_water > 0, "no lake leaves over a rim as high as it");
+        assert!(
+            rims_at_the_water > 0,
+            "no lake leaves over a rim as high as it"
+        );
     }
 
     #[test]

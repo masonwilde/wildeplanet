@@ -45,6 +45,42 @@ pub struct TilePart {
     pub columns: Range<u32>,
 }
 
+/// A cell of a grid in blocks that a sample of a narrower grid is read from.
+pub(crate) struct SampledCell {
+    /// Where the cell's block stands among the blocks.
+    pub(crate) block_index: usize,
+    pub(crate) block: BlockId,
+    /// Where the cell stands among its block's cells.
+    pub(crate) cell: usize,
+    /// The sample of the narrower grid that is read from the cell.
+    pub(crate) sample: usize,
+}
+
+/// The grid a blocked grid is sampled on when `cells_per_side` is asked for: that wide, or as
+/// wide as the grid itself where that is less, and for each of its samples the cell its middle
+/// falls in. The cells are sorted by block and, within a block, by sample.
+pub(crate) fn sampled_cells(
+    blocks: BlockLayout,
+    cells_per_side: u32,
+) -> io::Result<(CubeGrid, Vec<SampledCell>)> {
+    let grid = CubeGrid::new(cells_per_side.min(blocks.grid.cells_per_side()));
+    let mut cells = Vec::with_capacity(grid.sample_count());
+    for sample in 0..grid.sample_count() {
+        let (face, row, column) = grid.sample_at(sample);
+        let middle = grid.sample_direction(face, row, column);
+        let (face, row, column) = blocks.grid.sample_containing(middle);
+        let (block, cell) = blocks.block_and_cell_index(face, row, column);
+        cells.push(SampledCell {
+            block_index: blocks.block_index(block)?,
+            block,
+            cell,
+            sample,
+        });
+    }
+    cells.sort_unstable_by_key(|cell| (cell.block_index, cell.sample));
+    Ok((grid, cells))
+}
+
 /// A grid and the blocks it is cut into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockLayout {

@@ -10,7 +10,7 @@ use std::f64::consts::FRAC_PI_2;
 use glam::DVec3;
 
 use super::body::{WaterBody, arc_place};
-use crate::cube::{CubeGrid, Face};
+use crate::cube::CubeGrid;
 
 /// How much narrower than the widest the narrowest tile of a grid is, at the least
 /// (`CubeGrid`: 0.71 beside the middle of a face's edge).
@@ -30,18 +30,8 @@ pub(super) fn step_count(grid: CubeGrid, from: DVec3, to: DVec3) -> u32 {
     (from.angle_between(to) / apart).ceil().max(1.0) as u32
 }
 
-fn tile_at(grid: CubeGrid, tile: u32) -> (Face, u32, u32) {
-    let side = grid.cells_per_side();
-    let (face, within_face) = (tile / (side * side), tile % (side * side));
-    (
-        Face::ALL[face as usize],
-        within_face / side,
-        within_face % side,
-    )
-}
-
 fn tile_stepped_from(grid: CubeGrid, tile: u32, (down, along): (i64, i64)) -> u32 {
-    let (face, row, column) = tile_at(grid, tile);
+    let (face, row, column) = grid.sample_at(tile as usize);
     let (face, row, column) =
         grid.wrapped_sample(face, i64::from(row) + down, i64::from(column) + along);
     grid.sample_index(face, row, column) as u32
@@ -87,7 +77,7 @@ pub(super) fn body_tiles(grid: CubeGrid, body: &WaterBody) -> Vec<u32> {
             if held.contains(&beside) || outside.contains(&beside) {
                 continue;
             }
-            let (face, row, column) = tile_at(grid, beside);
+            let (face, row, column) = grid.sample_at(beside as usize);
             if body.contains(grid.sample_direction(face, row, column)) {
                 held.insert(beside);
                 inside_unspread.push(beside);

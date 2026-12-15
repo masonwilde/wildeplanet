@@ -3,9 +3,10 @@
 use std::io::{self, Read, Seek};
 
 use super::{Field, FieldDescription, Values};
-use crate::blocks::{BlockId, Tile, TilePart};
+use crate::blocks::{BlockId, BlockLayout, SampledCell, Tile, TilePart, sampled_cells};
 use crate::bytes::{ByteReader, malformed};
 use crate::cube::Face;
+use crate::deflate::{map_in_parallel, thread_count};
 use crate::pieces::{MAX_INFLATION_RATIO, PieceLocation};
 use crate::planet::{DirectoryEntry, PlanetReader, SectionKind};
 use crate::read_at::{PositionedReader, ReadAt};
@@ -135,6 +136,51 @@ impl<R: ReadAt> FieldReader<R> {
     /// The field whole.
     pub fn read_field(&self) -> io::Result<Field> {
         self.pieces.read_field(&self.from)
+    }
+
+    /// The field on a grid of `cells_per_side`, or on its own where that is no wider: each
+    /// sample takes the field's stored numbers at the sample's middle, in every layer, the
+    /// field's own and no blend of several.
+    ///
+    /// It holds a block a thread and the numbers taken, never the field. Every block a
+    /// sample's middle falls in is inflated.
+    pub fn read_sampled(&self, cells_per_side: u32) -> io::Result<Field>
+    where
+        R: Sync,
+    {
+        let description = &self.pieces.description;
+        let (grid, taken) = sampled_cells(description.blocks, cells_per_side)?;
+        let layers = 0..description.layer_count as usize;
+        let cells_per_block = description.blocks.cells_per_block();
+        let taken_by_block: Vec<&[SampledCell]> = taken
+            .chunk_by(|one, next| one.block_index == next.block_index)
+            .collect();
+        let read_block = |_: &mut (), taken: &&[SampledCell]| {
+            let values = self.read_block(taken[0].block)?;
+            let places = taken.iter().flat_map(|taken| {
+                let layers = layers.clone();
+                layers.map(move |layer| layer * cells_per_block + taken.cell)
+            });
+            Ok(values.gather(places))
+        };
+        let blocks_taken = map_in_parallel(&taken_by_block, thread_count(), || (), read_block)
+            .into_iter()
+            .collect::<io::Result<Vec<Values>>>()?;
+
+        let sample_count = grid.sample_count();
+        let mut values = Values::zeroed(description.stored_type, layers.len() * sample_count);
+        for (taken, block_values) in taken_by_block.iter().zip(&blocks_taken) {
+            let places = taken.iter().flat_map(|taken| {
+                let layers = layers.clone();
+                layers.map(move |layer| layer * sample_count + taken.sample)
+            });
+            values.scatter(places, block_values);
+        }
+        let sampled = FieldDescription {
+            blocks: BlockLayout::new(grid),
+            ..description.clone()
+        };
+        Field::new(sampled, values)
     }
 }
 
