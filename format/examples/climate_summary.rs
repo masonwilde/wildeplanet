@@ -20,7 +20,7 @@ use wildeplanet_format::ground::GroundReader;
 use wildeplanet_format::planet::PlanetReader;
 use wildeplanet_format::planet_ground::PlanetGround;
 use wildeplanet_format::root_depth;
-use wildeplanet_format::water::{ReachPoint, Water};
+use wildeplanet_format::water::{Downstream, ReachPoint, Water};
 
 /// How many degrees of latitude a printed belt covers.
 const BELT_DEGREES: f64 = 15.0;
@@ -186,7 +186,7 @@ fn print_rivers(rivers: &Water, radius_m: f64, ground: Option<&PlanetGround>) {
     let mouths = rivers
         .reaches
         .iter()
-        .filter(|reach| reach.downstream.is_none());
+        .filter(|reach| reach.downstream == Downstream::Nothing);
     println!(
         "rivers: {} reaches of {} points, {} mouths, {:.0} km in all, the greatest carrying {:.1} m³/s",
         rivers.reaches.len(),

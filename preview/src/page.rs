@@ -106,7 +106,7 @@ mod tests {
     use wildeplanet_format::cube::CubeGrid;
     use wildeplanet_format::orbit::Orbit;
     use wildeplanet_format::test_planet;
-    use wildeplanet_format::water::{Reach, ReachPoint, Water};
+    use wildeplanet_format::water::{Downstream, Reach, ReachPoint, Water};
 
     use super::*;
     use crate::globe::{LINES_PER_SEGMENT, corner_count};
@@ -128,8 +128,9 @@ mod tests {
         let rivers = Water {
             reaches: vec![Reach {
                 points: vec![point(0.2, 90.0), point(0.1, 40.0), point(0.0, 0.0)],
-                downstream: None,
+                downstream: Downstream::Nothing,
             }],
+            bodies: Vec::new(),
         };
         let globe = Globe::new(&ground, &[], 8).with_water(&rivers);
         let page = page(&ground.header, &globe).unwrap();

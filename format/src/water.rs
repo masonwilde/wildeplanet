@@ -8,16 +8,24 @@
 //! point. Along a reach the bed never rises. Between its points a reach runs on the curve
 //! through them ([`crate::curve`]), which a [`ReachCurve`] works out.
 //!
+//! Where water stands, lake or pond, is a [`WaterBody`]: an outline and the height of its
+//! water, which fills the ground inside the outline. A reach may flow into a body and one
+//! reach may leave it.
+//!
 //! The section is read whole ([`PlanetReader::water`]) or by place
-//! ([`WaterReader`]): its reaches lie in pieces deflated apart, and an index over a grid
-//! of tiles of the section's own says which reaches run in or beside each tile.
+//! ([`WaterReader`]): its reaches and bodies lie in pieces deflated apart, and an index over
+//! a grid of tiles of the section's own says which run or lie in or beside each tile.
+
+mod body;
+mod tiles;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::f64::consts::FRAC_PI_2;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, Write};
 
 use glam::DVec3;
+
+pub use self::body::{WaterBody, innermost_body_containing};
 
 use crate::bytes::{ByteReader, malformed};
 use crate::cube::{CubeGrid, Face};
@@ -32,13 +40,21 @@ pub const SECTION_NAME: &str = "water";
 /// The tiles a face side of the index a writer is given unless it has reason for another.
 pub const DEFAULT_INDEX_CELLS_PER_SIDE: u32 = 128;
 
-/// The most tiles a face side an index has, which bounds what a reader holds for it: four
-/// bytes a tile, 25 MiB at this many.
+/// The most tiles a face side an index has, which bounds what a reader holds for it: eight\n/// bytes a tile, 50 MB at this many (worked out).
 pub const MAX_INDEX_CELLS_PER_SIDE: u32 = 1024;
 
 /// How many bytes the section's description opens with: how many reaches, how many points,
-/// the index's tiles a face side, and how many pieces the reaches lie in.
-const DESCRIPTION_OPENING_LEN: usize = 4 * size_of::<u32>();
+/// how many bodies, the index's tiles a face side, and how many pieces the reaches lie in
+/// and the bodies lie in.
+const DESCRIPTION_OPENING_LEN: usize = 6 * size_of::<u32>();
+
+/// The most reaches and bodies together a section holds. A number says a reach where it is
+/// under the reach count and a body from there up, and the numbers past this many are kept
+/// for what is neither.
+const MAX_NUMBERED: u64 = (u32::MAX - 16) as u64;
+
+/// The tiles a face side of the grid outlines are sorted on to find those that may cross.
+const CROSSING_GRID_CELLS_PER_SIDE: u32 = 64;
 
 /// The bytes a stored reach takes before its points: how many points, the reach it flows
 /// into, and the reach flowing into it that it follows.
@@ -54,16 +70,47 @@ const NO_REACH: u32 = u32::MAX;
 /// The fewest points a reach has: where it starts and where it ends.
 const MIN_REACH_POINTS: usize = 2;
 
-/// How many bytes of reaches a piece is filled to before the next is begun. A reader after
-/// one reach inflates this much.
+/// How many bytes of reaches or of bodies a piece is filled to before the next is begun. A
+/// reader after one reach inflates this much.
 const PIECE_BYTES: usize = 64 * 1024;
 
-/// How much narrower than the widest the narrowest tile of a grid is, at the least
-/// (`CubeGrid`: 0.71 beside the middle of a face's edge).
-const NARROWEST_TILE_SHARE: f64 = 0.7;
+/// What a reach flows into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Downstream {
+    /// Nothing: the reach ends at the sea or in a sink.
+    #[default]
+    Nothing,
+    /// The reach standing here in [`Water::reaches`], which begins at this reach's last point.
+    Reach(u32),
+    /// The body standing here in [`Water::bodies`], inside whose outline this reach ends.
+    Body(u32),
+}
 
-/// How many places a tile's width a reach's curve is looked at to find the tiles it runs in.
-const PLACES_PER_TILE_WIDTH: f64 = 2.0;
+impl Downstream {
+    fn reach(self) -> Option<u32> {
+        match self {
+            Downstream::Reach(reach) => Some(reach),
+            _ => None,
+        }
+    }
+
+    /// The number a reach stores: a reach's own, a body's after the reaches'.
+    fn encode(self, reach_count: u32) -> u32 {
+        match self {
+            Downstream::Nothing => NO_REACH,
+            Downstream::Reach(reach) => reach,
+            Downstream::Body(body) => reach_count + body,
+        }
+    }
+
+    fn decode(number: u32, reach_count: u32) -> Downstream {
+        match number {
+            NO_REACH => Downstream::Nothing,
+            reach if reach < reach_count => Downstream::Reach(reach),
+            body => Downstream::Body(body - reach_count),
+        }
+    }
+}
 
 /// One point a reach runs through.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,9 +136,7 @@ impl ReachPoint {
 pub struct Reach {
     /// From upstream to downstream.
     pub points: Vec<ReachPoint>,
-    /// Where in [`Water::reaches`] the reach this one flows into stands, none for one
-    /// that ends at the sea or in a sink.
-    pub downstream: Option<u32>,
+    pub downstream: Downstream,
 }
 
 impl Reach {
@@ -130,10 +175,11 @@ impl Reach {
     }
 }
 
-/// Every watercourse of a planet.
+/// A planet's water off the sea: every watercourse and every body of standing water.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Water {
     pub reaches: Vec<Reach>,
+    pub bodies: Vec<WaterBody>,
 }
 
 impl Water {
@@ -141,33 +187,116 @@ impl Water {
         self.reaches.iter().map(|reach| reach.points.len()).sum()
     }
 
-    /// Refuses a reach of fewer than two points, a number that is none, a direction of no
-    /// length, a flow under nought, two points of a reach one after the other at one place, a
-    /// bed that rises downstream, a reach flowing into itself, into a reach there is not or
-    /// round in a ring, and one that does not end at the very point the next begins.
+    /// Refuses water that could not be.
+    ///
+    /// - Of a reach: fewer than two points, a number that is none, a direction of no length,
+    ///   a flow under nought, two points one after the other at one place, a bed that rises
+    ///   downstream, flowing into a reach or a body there is not, and not ending at the very
+    ///   point the reach it flows into begins.
+    /// - Of a body: what [`WaterBody`] says of its outline, an outline crossing another's,
+    ///   and being left by a reach there is not, by one that leaves another body too, or by
+    ///   one a reach flows into.
+    /// - Where a reach meets a body, flowing in at its last point or leaving at its first:
+    ///   that point outside the body's outline, or its bed over the body's water.
+    /// - Water flowing round in a ring, by reaches or through bodies.
     pub fn validate(&self) -> io::Result<()> {
-        u32::try_from(self.reaches.len())
-            .ok()
-            .filter(|&count| count < NO_REACH)
-            .ok_or_else(|| malformed("more reaches than a file counts"))?;
+        if self.reaches.len() as u64 + self.bodies.len() as u64 > MAX_NUMBERED {
+            return Err(malformed("more reaches and bodies than a file counts"));
+        }
+        for body in &self.bodies {
+            body.validate_alone()?;
+        }
         for reach in &self.reaches {
             reach.validate_alone()?;
-            if let Some(downstream) = reach.downstream {
-                let next = self
-                    .reaches
-                    .get(downstream as usize)
-                    .ok_or_else(|| malformed("a reach flows into one there is not"))?;
-                if reach.points.last() != next.points.first() {
-                    return Err(malformed(
-                        "a reach does not end where the one it flows into begins",
-                    ));
+            let last = reach.points.last().expect("a reach has points");
+            match reach.downstream {
+                Downstream::Nothing => {}
+                Downstream::Reach(downstream) => {
+                    let next = self
+                        .reaches
+                        .get(downstream as usize)
+                        .ok_or_else(|| malformed("a reach flows into one there is not"))?;
+                    if Some(last) != next.points.first() {
+                        return Err(malformed(
+                            "a reach does not end where the one it flows into begins",
+                        ));
+                    }
                 }
+                Downstream::Body(body) => self
+                    .bodies
+                    .get(body as usize)
+                    .ok_or_else(|| malformed("a reach flows into a body there is not"))?
+                    .check_met_at(last)?,
             }
         }
+        self.check_outlets()?;
+        self.refuse_crossing_outlines()?;
         self.refuse_rings()
     }
 
-    /// Refuses reaches that flow round in a ring: every reach followed downstream must end.
+    /// Refuses a body left by a reach there is not, by one that leaves another body too, by
+    /// one a reach flows into, and by one that does not begin in the body's water.
+    fn check_outlets(&self) -> io::Result<()> {
+        let mut outlets = HashSet::new();
+        for body in &self.bodies {
+            let Some(outlet) = body.outlet else {
+                continue;
+            };
+            let reach = self
+                .reaches
+                .get(outlet as usize)
+                .ok_or_else(|| malformed("a body is left by a reach there is not"))?;
+            body.check_met_at(&reach.points[0])?;
+            if !outlets.insert(outlet) {
+                return Err(malformed("a reach leaves two bodies"));
+            }
+        }
+        let flows_into_an_outlet = |reach: &Reach| {
+            reach
+                .downstream
+                .reach()
+                .is_some_and(|downstream| outlets.contains(&downstream))
+        };
+        if self.reaches.iter().any(flows_into_an_outlet) {
+            return Err(malformed("a reach flows into the reach that leaves a body"));
+        }
+        Ok(())
+    }
+
+    /// Refuses two bodies whose outlines cross. One wholly inside another is taken.
+    ///
+    /// Outlines are set against each other only where both run in or beside one tile of a
+    /// grid of [`CROSSING_GRID_CELLS_PER_SIDE`], since two that cross do.
+    fn refuse_crossing_outlines(&self) -> io::Result<()> {
+        let grid = CubeGrid::new(CROSSING_GRID_CELLS_PER_SIDE);
+        let mut bodies_by_tile: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut pairs_looked_at = HashSet::new();
+        for (number, body) in self.bodies.iter().enumerate() {
+            for tile in tiles::outline_tiles(grid, body) {
+                let others = bodies_by_tile.entry(tile).or_default();
+                for &other in others.iter() {
+                    let is_new_pair = pairs_looked_at.insert((other, number as u32));
+                    if is_new_pair && body.crosses(&self.bodies[other as usize]) {
+                        return Err(malformed("two bodies of water whose outlines cross"));
+                    }
+                }
+                others.push(number as u32);
+            }
+        }
+        Ok(())
+    }
+
+    /// The reach a reach's water runs on into, through a body where it flows into one.
+    fn reach_after(&self, reach: usize) -> Option<usize> {
+        let after = match self.reaches[reach].downstream {
+            Downstream::Nothing => None,
+            Downstream::Reach(downstream) => Some(downstream),
+            Downstream::Body(body) => self.bodies[body as usize].outlet,
+        };
+        after.map(|reach| reach as usize)
+    }
+
+    /// Refuses water that flows round in a ring: every reach followed downstream must end.
     fn refuse_rings(&self) -> io::Result<()> {
         const UNSEEN: u32 = u32::MAX;
         let mut reached_from = vec![UNSEEN; self.reaches.len()];
@@ -175,16 +304,28 @@ impl Water {
             let mut reach = start;
             while reached_from[reach] == UNSEEN {
                 reached_from[reach] = start as u32;
-                match self.reaches[reach].downstream {
-                    Some(downstream) => reach = downstream as usize,
+                match self.reach_after(reach) {
+                    Some(after) => reach = after,
                     None => break,
                 }
                 if reached_from[reach] == start as u32 {
-                    return Err(malformed("reaches that flow round in a ring"));
+                    return Err(malformed("water that flows round in a ring"));
                 }
             }
         }
         Ok(())
+    }
+
+    /// The body whose water a place has, by its place in [`Water::bodies`]: the body whose
+    /// outline the place lies inside, the innermost where one outline lies inside another.
+    /// None for a place inside no outline. The place is under that water where its ground
+    /// stands under the body's `water_elevation_m`.
+    pub fn body_at(&self, direction: DVec3) -> Option<u32> {
+        let numbered = self.bodies.iter().enumerate();
+        innermost_body_containing(
+            numbered.map(|(number, body)| (number as u32, body)),
+            direction,
+        )
     }
 
     /// For each reach, the reach flowing into it that brings it the most water, the first
@@ -193,7 +334,7 @@ impl Water {
         let reaches = &self.reaches;
         let mut greatest_inflows: Vec<Option<u32>> = vec![None; reaches.len()];
         for (number, reach) in reaches.iter().enumerate() {
-            let Some(downstream) = reach.downstream else {
+            let Some(downstream) = reach.downstream.reach() else {
                 continue;
             };
             let greatest = &mut greatest_inflows[downstream as usize];
@@ -233,7 +374,8 @@ pub struct ReachPlace {
 /// - The point after the reach's last is the second point of the reach it flows into, and the
 ///   point before its first is the last but one point of the reach that brings it the most
 ///   water, the first such by its place in the list. So a channel runs smoothly through a
-///   junction. Where there is no such reach the point is the mirrored one.
+///   junction. Where there is no such reach the point is the mirrored one, as it is where a
+///   reach meets a body of standing water.
 /// - The bed's elevation runs straight between a segment's two points by the share along it,
 ///   so it never rises downstream.
 /// - The flow runs straight likewise, but for the last segment of a reach that flows into
@@ -327,6 +469,7 @@ impl<'a> ReachCurves<'a> {
         });
         let downstream = reaches[reach]
             .downstream
+            .reach()
             .map(|downstream| &reaches[downstream as usize].points[1]);
         ReachCurve::new(Cow::Borrowed(&reaches[reach].points), followed, downstream)
     }
@@ -342,6 +485,21 @@ impl<'a> ReachCurves<'a> {
     }
 }
 
+impl WaterBody {
+    /// Refuses a reach's point as where the reach meets this body unless it lies inside the
+    /// outline with its bed no higher than the water.
+    fn check_met_at(&self, point: &ReachPoint) -> io::Result<()> {
+        let is_in_the_water =
+            self.contains(point.place()) && point.bed_elevation_m <= self.water_elevation_m;
+        if !is_in_the_water {
+            return Err(malformed(
+                "a reach meets a body outside its outline or over its water",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A reach as the section stores it: the reach, and the reach flowing into it that its curve
 /// follows.
 #[derive(Clone, Debug, PartialEq)]
@@ -350,34 +508,31 @@ struct StoredReach {
     greatest_inflow: Option<u32>,
 }
 
+/// Appends a reach as the section stores it, one of a water of this many reaches.
+fn encode_reach(reach: &Reach, greatest_inflow: Option<u32>, reach_count: u32, into: &mut Vec<u8>) {
+    let numbers = [
+        reach.points.len() as u32,
+        reach.downstream.encode(reach_count),
+        greatest_inflow.unwrap_or(NO_REACH),
+    ];
+    into.reserve(REACH_BYTES + reach.points.len() * POINT_BYTES);
+    into.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
+    for point in &reach.points {
+        let numbers = point
+            .direction
+            .into_iter()
+            .chain([point.bed_elevation_m, point.flow_m3_per_s]);
+        into.extend(numbers.flat_map(f32::to_le_bytes));
+    }
+}
+
 impl StoredReach {
-    fn encode(&self, into: &mut Vec<u8>) {
-        let reach = &self.reach;
-        let numbers = [
-            reach.points.len() as u32,
-            reach.downstream.unwrap_or(NO_REACH),
-            self.greatest_inflow.unwrap_or(NO_REACH),
-        ];
-        into.extend(numbers.into_iter().flat_map(u32::to_le_bytes));
-        for point in &reach.points {
-            let numbers = point
-                .direction
-                .into_iter()
-                .chain([point.bed_elevation_m, point.flow_m3_per_s]);
-            into.extend(numbers.flat_map(f32::to_le_bytes));
-        }
-    }
-
-    fn encoded_len(&self) -> usize {
-        REACH_BYTES + self.reach.points.len() * POINT_BYTES
-    }
-
-    /// The next reach of a piece's bytes, refusing one that could not be a reach.
-    fn decode(rest: &mut ByteReader<'_>) -> io::Result<StoredReach> {
+    /// The next reach of a piece's bytes, one of a water of this many reaches, refusing one
+    /// that could not be a reach.
+    fn decode(rest: &mut ByteReader<'_>, reach_count: u32) -> io::Result<StoredReach> {
         let point_count = rest.u32()? as usize;
-        let reach_or_none = |number: u32| Some(number).filter(|&reach| reach != NO_REACH);
-        let (downstream, greatest_inflow) =
-            (reach_or_none(rest.u32()?), reach_or_none(rest.u32()?));
+        let downstream = Downstream::decode(rest.u32()?, reach_count);
+        let greatest_inflow = Some(rest.u32()?).filter(|&reach| reach != NO_REACH);
         if point_count.saturating_mul(POINT_BYTES) > rest.0.len() {
             return Err(malformed("a reach of more points than its piece holds"));
         }
@@ -396,198 +551,291 @@ impl StoredReach {
             greatest_inflow,
         })
     }
+}
 
-    /// Every reach of a piece's bytes, which must be this many.
-    fn decode_piece(bytes: &[u8], reach_count: usize) -> io::Result<Vec<StoredReach>> {
-        let mut rest = ByteReader(bytes);
-        let mut reaches = Vec::new();
-        while !rest.is_empty() {
-            reaches.push(StoredReach::decode(&mut rest)?);
+/// Every reach or body of a piece's bytes, which must be this many.
+fn decode_piece<T>(
+    bytes: &[u8],
+    count: usize,
+    decode: impl Fn(&mut ByteReader<'_>) -> io::Result<T>,
+) -> io::Result<Vec<T>> {
+    let mut rest = ByteReader(bytes);
+    let mut decoded = Vec::new();
+    while !rest.is_empty() {
+        decoded.push(decode(&mut rest)?);
+    }
+    if decoded.len() != count {
+        return Err(malformed("a piece that does not hold what it is said to"));
+    }
+    Ok(decoded)
+}
+
+/// How a list of reaches or of bodies is cut into pieces that follow one another.
+#[derive(Clone, Debug, PartialEq)]
+struct PieceRun {
+    /// How many reaches or bodies there are in all.
+    count: u32,
+    /// The number of the first in each piece, rising from nought.
+    first_numbers: Vec<u32>,
+}
+
+impl PieceRun {
+    /// Cuts this many reaches or bodies into pieces, `encode` appending the one of a number,
+    /// a new piece begun once the last holds `piece_bytes`. Gives the pieces' bytes too.
+    fn cut(
+        count: u32,
+        piece_bytes: usize,
+        encode: impl Fn(u32, &mut Vec<u8>),
+    ) -> (PieceRun, Vec<Vec<u8>>) {
+        let mut first_numbers = Vec::new();
+        let mut pieces: Vec<Vec<u8>> = Vec::new();
+        for number in 0..count {
+            if pieces.last().is_none_or(|piece| piece.len() >= piece_bytes) {
+                first_numbers.push(number);
+                pieces.push(Vec::new());
+            }
+            encode(number, pieces.last_mut().expect("a piece was begun"));
         }
-        if reaches.len() != reach_count {
-            return Err(malformed(
-                "a piece that does not hold the reaches it is said to",
-            ));
+        let run = PieceRun {
+            count,
+            first_numbers,
+        };
+        (run, pieces)
+    }
+
+    fn piece_count(&self) -> usize {
+        self.first_numbers.len()
+    }
+
+    /// A run of this many in this many pieces from a description's first numbers, refusing
+    /// first numbers that do not begin at nought and rise within the count, and pieces of
+    /// nothing.
+    fn decode(rest: &mut ByteReader<'_>, count: u32, piece_count: usize) -> io::Result<PieceRun> {
+        if piece_count.saturating_mul(size_of::<u32>()) > rest.0.len() {
+            return Err(malformed("water in more pieces than it describes"));
         }
-        Ok(reaches)
+        let first_numbers: Vec<u32> = (0..piece_count)
+            .map(|_| rest.u32())
+            .collect::<io::Result<_>>()?;
+        let rises = first_numbers.windows(2).all(|pair| pair[0] < pair[1]);
+        let begins_at_nought = first_numbers.first().is_none_or(|&first| first == 0);
+        let ends_within = first_numbers.last().is_none_or(|&last| last < count);
+        if !rises || !begins_at_nought || !ends_within || (count > 0) != (piece_count > 0) {
+            return Err(malformed("pieces of water that do not follow one another"));
+        }
+        Ok(PieceRun {
+            count,
+            first_numbers,
+        })
+    }
+
+    /// The piece the one of a number lies in and its place among that piece's.
+    fn piece_of(&self, number: u32) -> (usize, usize) {
+        let piece = self.first_numbers.partition_point(|&first| first <= number) - 1;
+        (piece, (number - self.first_numbers[piece]) as usize)
+    }
+
+    /// How many a piece holds.
+    fn count_in(&self, piece: usize) -> usize {
+        let end = self.first_numbers.get(piece + 1).copied();
+        (end.unwrap_or(self.count) - self.first_numbers[piece]) as usize
     }
 }
 
-/// The reaches that run in or beside each tile of a grid.
+/// For each tile of a grid, a list of numbers.
 #[derive(Clone, Debug, PartialEq)]
-struct ReachIndex {
-    grid: CubeGrid,
-    /// For each tile in grid order, where its reaches begin in `reaches`, and after the last
+struct TileLists {
+    /// For each tile in grid order, where its list begins in `numbers`, and after the last
     /// tile where they all end.
     starts: Vec<u32>,
-    /// Reach numbers, each tile's rising.
-    reaches: Vec<u32>,
+    /// The lists one after another, each rising.
+    numbers: Vec<u32>,
 }
 
-impl ReachIndex {
-    /// The index of this water on a grid: a reach is listed in every tile its curve
-    /// is found in and the tiles round those, so in every tile it crosses.
-    fn new(water: &Water, grid: CubeGrid) -> ReachIndex {
-        let tile_width = FRAC_PI_2 / f64::from(grid.cells_per_side()) * NARROWEST_TILE_SHARE;
-        let apart = tile_width / PLACES_PER_TILE_WIDTH;
+impl TileLists {
+    /// The lists of a grid of this many tiles from pairs of a tile and a number in its list.
+    fn new(tile_count: usize, mut listed: Vec<(u32, u32)>) -> TileLists {
+        listed.sort_unstable();
+        let mut starts = vec![0u32; tile_count + 1];
+        for &(tile, _) in &listed {
+            starts[tile as usize + 1] += 1;
+        }
+        for tile in 0..tile_count {
+            starts[tile + 1] += starts[tile];
+        }
+        TileLists {
+            starts,
+            numbers: listed.into_iter().map(|(_, number)| number).collect(),
+        }
+    }
+
+    fn of_tile(&self, tile: usize) -> &[u32] {
+        &self.numbers[self.starts[tile] as usize..self.starts[tile + 1] as usize]
+    }
+
+    fn encode(&self, into: &mut Vec<u8>) {
+        let numbers = self.starts.iter().chain(&self.numbers);
+        into.extend(numbers.flat_map(|number| number.to_le_bytes()));
+    }
+
+    /// The next lists of an index's bytes, for this many tiles and of numbers under
+    /// `number_count`, refusing bytes that are not a start a tile and one more, starts that
+    /// do not rise to the count of what follows, and a number that is not under.
+    fn decode(
+        rest: &mut ByteReader<'_>,
+        tile_count: usize,
+        number_count: u32,
+    ) -> io::Result<TileLists> {
+        let not_an_index = || malformed("a water index that is not one");
+        let numbers = |count: usize, rest: &mut ByteReader<'_>| {
+            if count.saturating_mul(size_of::<u32>()) > rest.0.len() {
+                return Err(not_an_index());
+            }
+            (0..count)
+                .map(|_| rest.u32())
+                .collect::<io::Result<Vec<u32>>>()
+        };
+        let starts = numbers(tile_count + 1, rest)?;
+        let rises = starts.windows(2).all(|pair| pair[0] <= pair[1]);
+        if starts[0] != 0 || !rises {
+            return Err(not_an_index());
+        }
+        let numbers = numbers(starts[tile_count] as usize, rest)?;
+        if numbers.iter().any(|&number| number >= number_count) {
+            return Err(malformed(
+                "a water index naming a reach or a body there is not",
+            ));
+        }
+        Ok(TileLists { starts, numbers })
+    }
+}
+
+/// The reaches that run in or beside each tile of a grid, and the bodies that lie in each.
+#[derive(Clone, Debug, PartialEq)]
+struct Index {
+    reaches: TileLists,
+    bodies: TileLists,
+}
+
+impl Index {
+    /// The index of this water on a grid. A reach is listed in every tile its curve is found
+    /// in and the tiles round those, so in every tile it crosses. A body is listed in every
+    /// tile its outline is found in likewise and in every tile inside it.
+    fn new(water: &Water, grid: CubeGrid) -> Index {
         let curves = water.curves();
-        let mut listed: Vec<(u32, u32)> = Vec::new();
+        let mut reaches_listed: Vec<(u32, u32)> = Vec::new();
         let mut tiles_of_reach: Vec<u32> = Vec::new();
         for number in 0..water.reaches.len() {
             let curve = curves.curve(number);
             for segment in 0..curve.segment_count() {
                 let points = curve.points();
-                let length = points[segment].place().normalize();
-                let length = length.distance(points[segment + 1].place().normalize());
-                let steps = (length / apart).ceil().max(1.0) as u32;
+                let from = points[segment].place().normalize();
+                let to = points[segment + 1].place().normalize();
+                let steps = tiles::step_count(grid, from, to);
                 for step in 0..=steps {
                     let share = f64::from(step) / f64::from(steps);
                     let place = curve.place_at(segment, share).direction;
-                    let (face, row, column) = grid.sample_containing(place);
-                    for (down, along) in
-                        (-1..=1).flat_map(|down| (-1..=1).map(move |along| (down, along)))
-                    {
-                        let (face, row, column) = grid.wrapped_sample(
-                            face,
-                            i64::from(row) + down,
-                            i64::from(column) + along,
-                        );
-                        tiles_of_reach.push(grid.sample_index(face, row, column) as u32);
-                    }
+                    tiles::push_tiles_round(grid, place, &mut tiles_of_reach);
                 }
             }
             tiles_of_reach.sort_unstable();
             tiles_of_reach.dedup();
-            listed.extend(tiles_of_reach.drain(..).map(|tile| (tile, number as u32)));
+            reaches_listed.extend(tiles_of_reach.drain(..).map(|tile| (tile, number as u32)));
         }
-        listed.sort_unstable();
-        let mut starts = vec![0u32; grid.sample_count() + 1];
-        for &(tile, _) in &listed {
-            starts[tile as usize + 1] += 1;
+        let bodies_listed = water
+            .bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(number, body)| {
+                let tiles = tiles::body_tiles(grid, body);
+                tiles.into_iter().map(move |tile| (tile, number as u32))
+            })
+            .collect();
+        Index {
+            reaches: TileLists::new(grid.sample_count(), reaches_listed),
+            bodies: TileLists::new(grid.sample_count(), bodies_listed),
         }
-        for tile in 0..grid.sample_count() {
-            starts[tile + 1] += starts[tile];
-        }
-        ReachIndex {
-            grid,
-            starts,
-            reaches: listed.into_iter().map(|(_, reach)| reach).collect(),
-        }
-    }
-
-    fn reaches_near(&self, tile: usize) -> &[u32] {
-        &self.reaches[self.starts[tile] as usize..self.starts[tile + 1] as usize]
     }
 
     fn encode(&self) -> Vec<u8> {
-        let numbers = self.starts.iter().chain(&self.reaches);
-        numbers.flat_map(|number| number.to_le_bytes()).collect()
+        let mut bytes = Vec::new();
+        self.reaches.encode(&mut bytes);
+        self.bodies.encode(&mut bytes);
+        bytes
     }
 
-    /// The index of a grid from a piece's bytes, refusing bytes that are not a start a tile
-    /// and one more, starts that do not rise to the count of what follows, and a reach there
-    /// is not.
-    fn decode(bytes: &[u8], grid: CubeGrid, reach_count: u32) -> io::Result<ReachIndex> {
-        let not_an_index = || malformed("a water index that is not one");
-        let start_count = grid.sample_count() + 1;
-        let numbers: Vec<u32> = bytes
-            .chunks_exact(size_of::<u32>())
-            .map(|number| u32::from_le_bytes(number.try_into().expect("four bytes")))
-            .collect();
-        if !bytes.len().is_multiple_of(size_of::<u32>()) || numbers.len() < start_count {
-            return Err(not_an_index());
+    /// The index of a described section from its piece's bytes, refusing bytes that are not
+    /// the reaches' lists and then the bodies' and nothing more.
+    fn decode(bytes: &[u8], description: &Description) -> io::Result<Index> {
+        let tile_count = description.index_grid.sample_count();
+        let mut rest = ByteReader(bytes);
+        let reaches = TileLists::decode(&mut rest, tile_count, description.reaches.count)?;
+        let bodies = TileLists::decode(&mut rest, tile_count, description.bodies.count)?;
+        if !rest.is_empty() {
+            return Err(malformed("a water index that is not one"));
         }
-        let (starts, reaches) = numbers.split_at(start_count);
-        let rises = starts.windows(2).all(|pair| pair[0] <= pair[1]);
-        if starts[0] != 0 || !rises || starts[start_count - 1] as usize != reaches.len() {
-            return Err(not_an_index());
-        }
-        if reaches.iter().any(|&reach| reach >= reach_count) {
-            return Err(malformed("a water index naming a reach there is not"));
-        }
-        Ok(ReachIndex {
-            grid,
-            starts: starts.to_vec(),
-            reaches: reaches.to_vec(),
-        })
+        Ok(Index { reaches, bodies })
     }
 }
 
 /// What the section's description says before its pieces' lengths.
 struct Description {
-    reach_count: u32,
     point_count: u32,
     index_grid: CubeGrid,
-    /// The number of the first reach of each piece of reaches, rising from nought.
-    first_reaches: Vec<u32>,
+    reaches: PieceRun,
+    bodies: PieceRun,
 }
 
 impl Description {
-    /// How many pieces the section has: its pieces of reaches and its index.
+    /// How many pieces the section has: its pieces of reaches, its pieces of bodies and its
+    /// index.
     fn piece_count(&self) -> usize {
-        self.first_reaches.len() + 1
+        self.reaches.piece_count() + self.bodies.piece_count() + 1
     }
 
-    fn encoded_len(piece_count: usize) -> io::Result<usize> {
-        let first_reaches_len = (piece_count - 1) * size_of::<u32>();
-        description_len_with_pieces(piece_count, DESCRIPTION_OPENING_LEN + first_reaches_len)
+    fn encoded_len(&self) -> io::Result<usize> {
+        let first_numbers_len = (self.piece_count() - 1) * size_of::<u32>();
+        description_len_with_pieces(
+            self.piece_count(),
+            DESCRIPTION_OPENING_LEN + first_numbers_len,
+        )
     }
 
     fn encode(&self) -> Vec<u8> {
         let opening = [
-            self.reach_count,
+            self.reaches.count,
             self.point_count,
+            self.bodies.count,
             self.index_grid.cells_per_side(),
-            self.first_reaches.len() as u32,
+            self.reaches.piece_count() as u32,
+            self.bodies.piece_count() as u32,
         ];
-        let numbers = opening.iter().chain(&self.first_reaches);
+        let first_numbers = self
+            .reaches
+            .first_numbers
+            .iter()
+            .chain(&self.bodies.first_numbers);
+        let numbers = opening.iter().chain(first_numbers);
         numbers.flat_map(|number| number.to_le_bytes()).collect()
     }
 
     /// The description from a section's, leaving the pieces' lengths unread.
     fn decode(rest: &mut ByteReader<'_>) -> io::Result<Description> {
-        let (reach_count, point_count) = (rest.u32()?, rest.u32()?);
+        let (reach_count, point_count, body_count) = (rest.u32()?, rest.u32()?, rest.u32()?);
+        if u64::from(reach_count) + u64::from(body_count) > MAX_NUMBERED {
+            return Err(malformed("more reaches and bodies than a file counts"));
+        }
         let index_cells_per_side = rest.u32()?;
         if !(1..=MAX_INDEX_CELLS_PER_SIDE).contains(&index_cells_per_side) {
             return Err(malformed("a water index of no tiles or too many"));
         }
-        let piece_count = rest.u32()? as usize;
-        if piece_count.saturating_mul(size_of::<u32>()) > rest.0.len() {
-            return Err(malformed("water in more pieces than it describes"));
-        }
-        let first_reaches: Vec<u32> = (0..piece_count)
-            .map(|_| rest.u32())
-            .collect::<io::Result<_>>()?;
-        let rises = first_reaches.windows(2).all(|pair| pair[0] < pair[1]);
-        let begins_at_nought = first_reaches.first().is_none_or(|&first| first == 0);
-        let ends_within = first_reaches.last().is_none_or(|&last| last < reach_count);
-        if !rises || !begins_at_nought || !ends_within || (reach_count > 0) != (piece_count > 0) {
-            return Err(malformed(
-                "pieces of reaches that do not follow one another",
-            ));
-        }
+        let (reach_pieces, body_pieces) = (rest.u32()? as usize, rest.u32()? as usize);
         Ok(Description {
-            reach_count,
             point_count,
             index_grid: CubeGrid::new(index_cells_per_side),
-            first_reaches,
+            reaches: PieceRun::decode(rest, reach_count, reach_pieces)?,
+            bodies: PieceRun::decode(rest, body_count, body_pieces)?,
         })
-    }
-
-    /// The piece a reach lies in and its place among that piece's reaches.
-    fn piece_of(&self, reach: u32) -> (usize, usize) {
-        let piece = self.first_reaches.partition_point(|&first| first <= reach) - 1;
-        (piece, (reach - self.first_reaches[piece]) as usize)
-    }
-
-    /// How many reaches a piece holds.
-    fn reaches_in(&self, piece: usize) -> usize {
-        let end = self
-            .first_reaches
-            .get(piece + 1)
-            .copied()
-            .unwrap_or(self.reach_count);
-        (end - self.first_reaches[piece]) as usize
     }
 
     /// Where the section's pieces lie, the first at `first_offset`, from the lengths that end
@@ -609,13 +857,13 @@ fn not_water() -> io::Error {
 }
 
 impl<W: Write> PlanetWriter<W> {
-    /// Writes the planet's water with an index of the reaches near each tile of
-    /// `index_grid`, refusing those [`Water::validate`] refuses, more points than a
-    /// file counts, an index of more than [`MAX_INDEX_CELLS_PER_SIDE`] tiles a face side, and
-    /// a second.
+    /// Writes the planet's water with an index of the reaches and bodies near each tile of
+    /// `index_grid`, refusing water [`Water::validate`] refuses, more points than a file
+    /// counts, an index of more than [`MAX_INDEX_CELLS_PER_SIDE`] tiles a face side, and a
+    /// second.
     ///
-    /// Reaches are stored in the order given, in pieces of reaches that follow one another.
-    /// A reader by place inflates the pieces holding the reaches it wants, so reaches listed
+    /// Reaches and bodies are stored in the order given, in pieces of ones that follow one
+    /// another. A reader by place inflates the pieces holding those it wants, so ones listed
     /// place by place read fastest.
     pub fn write_water(&mut self, water: &Water, index_grid: CubeGrid) -> io::Result<()> {
         self.write_water_in_pieces_of(water, index_grid, PIECE_BYTES)
@@ -634,34 +882,36 @@ impl<W: Write> PlanetWriter<W> {
             return Err(malformed("a water index of no tiles or too many"));
         }
         let greatest_inflows = water.greatest_inflows();
-        let mut first_reaches = Vec::new();
-        let mut pieces: Vec<Vec<u8>> = Vec::new();
-        for (number, reach) in water.reaches.iter().enumerate() {
-            let is_piece_full = pieces.last().is_none_or(|piece| piece.len() >= piece_bytes);
-            if is_piece_full {
-                first_reaches.push(number as u32);
-                pieces.push(Vec::new());
-            }
-            let stored = StoredReach {
-                reach: reach.clone(),
-                greatest_inflow: greatest_inflows[number],
-            };
-            let piece = pieces.last_mut().expect("a piece was begun");
-            piece.reserve(stored.encoded_len());
-            stored.encode(piece);
-        }
-        pieces.push(ReachIndex::new(water, index_grid).encode());
+        let reach_count = water.reaches.len() as u32;
+        let (reaches, mut pieces) = PieceRun::cut(reach_count, piece_bytes, |number, into| {
+            let number = number as usize;
+            let reach = &water.reaches[number];
+            encode_reach(reach, greatest_inflows[number], reach_count, into);
+        });
+        let body_count = water.bodies.len() as u32;
+        let (bodies, body_pieces) = PieceRun::cut(body_count, piece_bytes, |number, into| {
+            water.bodies[number as usize].encode(into);
+        });
+        pieces.extend(body_pieces);
+        pieces.push(Index::new(water, index_grid).encode());
         let description = Description {
-            reach_count: water.reaches.len() as u32,
             point_count,
             index_grid,
-            first_reaches,
+            reaches,
+            bodies,
         };
+        self.write_described_pieces(&description, &pieces)
+    }
 
+    /// Writes the section of a description and its pieces as they are, unchecked.
+    fn write_described_pieces(
+        &mut self,
+        description: &Description,
+        pieces: &[Vec<u8>],
+    ) -> io::Result<()> {
         let mut described = description.encode();
-        let description_len = Description::encoded_len(description.piece_count())?;
-        self.begin_section(SECTION_NAME, SectionKind::Water, description_len)?;
-        for piece in &pieces {
+        self.begin_section(SECTION_NAME, SectionKind::Water, description.encoded_len()?)?;
+        for piece in pieces {
             let deflated = DeflatedPiece::new(piece)?;
             self.write_piece(&deflated.deflated, u64::from(deflated.inflated_len))?;
             deflated.encode_lengths(&mut described);
@@ -671,9 +921,10 @@ impl<W: Write> PlanetWriter<W> {
 }
 
 impl<R: Read + Seek> PlanetReader<R> {
-    /// The water the file holds, none where it holds none, refusing a section of that
-    /// name that is no water, ones that are not what their description counts, and a
-    /// reach stored as following another than the one that brings it the most water.
+    /// The water the file holds, none where it holds none, refusing a section of that name
+    /// that is no water, water that is not what its description counts, water
+    /// [`Water::validate`] refuses, and a reach stored as following another than the one
+    /// that brings it the most water.
     pub fn water(&mut self) -> io::Result<Option<Water>> {
         let Some(entry) = self.entry(SECTION_NAME) else {
             return Ok(None);
@@ -687,17 +938,29 @@ impl<R: Read + Seek> PlanetReader<R> {
         let description = Description::decode(&mut rest)?;
         let locations = description.piece_locations(&mut rest, 0, section_len)?;
         let section = self.read_section_bytes(offset, section_len)?;
+        let (reach_run, body_run) = (&description.reaches, &description.bodies);
+        let (reach_locations, rest_locations) = locations.split_at(reach_run.piece_count());
 
-        let mut reaches = Vec::with_capacity(description.reach_count as usize);
-        let mut followed = Vec::with_capacity(description.reach_count as usize);
-        for (piece, location) in locations[..locations.len() - 1].iter().enumerate() {
+        let mut reaches = Vec::with_capacity(reach_run.count as usize);
+        let mut followed = Vec::with_capacity(reach_run.count as usize);
+        for (piece, location) in reach_locations.iter().enumerate() {
             let bytes = location.inflate(&section)?;
-            for stored in StoredReach::decode_piece(&bytes, description.reaches_in(piece))? {
+            let decode = |rest: &mut ByteReader<'_>| StoredReach::decode(rest, reach_run.count);
+            for stored in decode_piece(&bytes, reach_run.count_in(piece), decode)? {
                 reaches.push(stored.reach);
                 followed.push(stored.greatest_inflow);
             }
         }
-        let water = Water { reaches };
+        let mut bodies = Vec::with_capacity(body_run.count as usize);
+        for (piece, location) in rest_locations[..body_run.piece_count()].iter().enumerate() {
+            let bytes = location.inflate(&section)?;
+            bodies.extend(decode_piece(
+                &bytes,
+                body_run.count_in(piece),
+                WaterBody::decode,
+            )?);
+        }
+        let water = Water { reaches, bodies };
         if water.point_count() as u64 != u64::from(description.point_count) {
             return Err(malformed("water that is not what its description counts"));
         }
@@ -711,22 +974,23 @@ impl<R: Read + Seek> PlanetReader<R> {
     }
 }
 
-/// Reads a planet's water by place: the reaches near a tile, and their curves, with
-/// only the pieces that hold them inflated.
+/// Reads a planet's water by place: the reaches and bodies near a tile, with only the pieces
+/// that hold them inflated.
 ///
-/// It holds the section's index, four bytes a tile and four for each reach listed in one. A
-/// reach read alone is checked as far as it can be without the others
+/// It holds the section's index: eight bytes a tile, and four for each reach or body listed
+/// in one. A reach or a body read alone is checked as far as it can be without the others
 /// ([`PlanetReader::water`] checks the whole).
 pub struct WaterReader<R> {
     from: R,
     description: Description,
+    /// Where the pieces of reaches lie, then the pieces of bodies.
     piece_locations: Vec<PieceLocation>,
-    index: ReachIndex,
+    index: Index,
 }
 
 impl<R: ReadAt> WaterReader<R> {
-    /// Opens a planet's water, reading their index and none of the reaches, none for
-    /// a planet without any.
+    /// Opens a planet's water, reading its index and no reach or body, none for a planet
+    /// without a water section.
     pub fn open(from: R) -> io::Result<Option<Self>> {
         let planet = PlanetReader::open(PositionedReader::at_start(&from)?)?;
         let Some(entry) = planet.entry(SECTION_NAME) else {
@@ -740,11 +1004,7 @@ impl<R: ReadAt> WaterReader<R> {
         let mut piece_locations =
             description.piece_locations(&mut rest, entry.offset(), entry.deflated_len)?;
         let index_location = piece_locations.pop().expect("a section has its index");
-        let index = ReachIndex::decode(
-            &index_location.inflate(&from)?,
-            description.index_grid,
-            description.reach_count,
-        )?;
+        let index = Index::decode(&index_location.inflate(&from)?, &description)?;
         Ok(Some(WaterReader {
             from,
             description,
@@ -754,10 +1014,14 @@ impl<R: ReadAt> WaterReader<R> {
     }
 
     pub fn reach_count(&self) -> u32 {
-        self.description.reach_count
+        self.description.reaches.count
     }
 
-    /// The grid of tiles the reaches are listed by.
+    pub fn body_count(&self) -> u32 {
+        self.description.bodies.count
+    }
+
+    /// The grid of tiles the reaches and bodies are listed by.
     pub fn index_grid(&self) -> CubeGrid {
         self.description.index_grid
     }
@@ -770,25 +1034,50 @@ impl<R: ReadAt> WaterReader<R> {
     /// For a tile off its face.
     pub fn reaches_near(&self, face: Face, row: u32, column: u32) -> &[u32] {
         let tile = self.description.index_grid.sample_index(face, row, column);
-        self.index.reaches_near(tile)
+        self.index.reaches.of_tile(tile)
     }
 
-    /// The stored reach of a number, inflating its piece unless `pieces` holds it.
-    fn stored<'p>(
+    /// The numbers of the bodies that lie in a tile of [`Self::index_grid`] or beside it,
+    /// rising. Every body any of whose inside is in the tile is among them.
+    ///
+    /// # Panics
+    ///
+    /// For a tile off its face.
+    pub fn bodies_near(&self, face: Face, row: u32, column: u32) -> &[u32] {
+        let tile = self.description.index_grid.sample_index(face, row, column);
+        self.index.bodies.of_tile(tile)
+    }
+
+    /// The reach or body of a number in a run whose first piece lies at `first_location`,
+    /// inflating its piece unless `pieces` holds it.
+    fn stored<'p, T>(
+        &self,
+        run: &PieceRun,
+        first_location: usize,
+        pieces: &'p mut HashMap<usize, Vec<T>>,
+        number: u32,
+        decode: impl Fn(&mut ByteReader<'_>) -> io::Result<T>,
+    ) -> io::Result<&'p T> {
+        if number >= run.count {
+            return Err(malformed("a reach or a body there is not"));
+        }
+        let (piece, place) = run.piece_of(number);
+        if !pieces.contains_key(&piece) {
+            let bytes = self.piece_locations[first_location + piece].inflate(&self.from)?;
+            pieces.insert(piece, decode_piece(&bytes, run.count_in(piece), decode)?);
+        }
+        Ok(&pieces[&piece][place])
+    }
+
+    fn stored_reach<'p>(
         &self,
         pieces: &'p mut HashMap<usize, Vec<StoredReach>>,
         number: u32,
     ) -> io::Result<&'p StoredReach> {
-        if number >= self.description.reach_count {
-            return Err(malformed("a reach there is not"));
-        }
-        let (piece, place) = self.description.piece_of(number);
-        if !pieces.contains_key(&piece) {
-            let bytes = self.piece_locations[piece].inflate(&self.from)?;
-            let reaches = StoredReach::decode_piece(&bytes, self.description.reaches_in(piece))?;
-            pieces.insert(piece, reaches);
-        }
-        Ok(&pieces[&piece][place])
+        let run = &self.description.reaches;
+        self.stored(run, 0, pieces, number, |rest| {
+            StoredReach::decode(rest, run.count)
+        })
     }
 
     /// The reaches of these numbers, in the order asked, refusing a number past the last.
@@ -796,8 +1085,38 @@ impl<R: ReadAt> WaterReader<R> {
         let mut pieces = HashMap::new();
         numbers
             .iter()
-            .map(|&number| Ok(self.stored(&mut pieces, number)?.reach.clone()))
+            .map(|&number| Ok(self.stored_reach(&mut pieces, number)?.reach.clone()))
             .collect()
+    }
+
+    /// The bodies of these numbers, in the order asked, refusing a number past the last.
+    pub fn bodies(&self, numbers: &[u32]) -> io::Result<Vec<WaterBody>> {
+        let run = &self.description.bodies;
+        let first_location = self.description.reaches.piece_count();
+        let mut pieces = HashMap::new();
+        numbers
+            .iter()
+            .map(|&number| {
+                let body =
+                    self.stored(run, first_location, &mut pieces, number, WaterBody::decode)?;
+                Ok(body.clone())
+            })
+            .collect()
+    }
+
+    /// The body whose water a place has, as [`Water::body_at`] gives it from the whole, by
+    /// its number and with the body.
+    pub fn body_at(&self, direction: DVec3) -> io::Result<Option<(u32, WaterBody)>> {
+        let (face, row, column) = self.description.index_grid.sample_containing(direction);
+        let near = self.bodies_near(face, row, column);
+        let mut bodies = self.bodies(near)?;
+        let numbered = near.iter().copied().zip(&bodies);
+        let Some(number) = innermost_body_containing(numbered, direction) else {
+            return Ok(None);
+        };
+        let place = near.iter().position(|&near| near == number);
+        let place = place.expect("the body is one of those near");
+        Ok(Some((number, bodies.swap_remove(place))))
     }
 
     /// The curves of the reaches of these numbers, in the order asked, as
@@ -807,16 +1126,18 @@ impl<R: ReadAt> WaterReader<R> {
         let mut pieces = HashMap::new();
         let mut curves = Vec::with_capacity(numbers.len());
         for &number in numbers {
-            let stored = self.stored(&mut pieces, number)?.clone();
+            let stored = self.stored_reach(&mut pieces, number)?.clone();
             let followed = match stored.greatest_inflow {
                 Some(inflow) => {
-                    let points = &self.stored(&mut pieces, inflow)?.reach.points;
+                    let points = &self.stored_reach(&mut pieces, inflow)?.reach.points;
                     Some(points[points.len() - 2])
                 }
                 None => None,
             };
-            let downstream = match stored.reach.downstream {
-                Some(downstream) => Some(self.stored(&mut pieces, downstream)?.reach.points[1]),
+            let downstream = match stored.reach.downstream.reach() {
+                Some(downstream) => {
+                    Some(self.stored_reach(&mut pieces, downstream)?.reach.points[1])
+                }
                 None => None,
             };
             curves.push(ReachCurve::new(
@@ -831,6 +1152,7 @@ impl<R: ReadAt> WaterReader<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::{FRAC_PI_2, TAU};
     use std::io::Cursor;
 
     use super::*;
@@ -856,17 +1178,18 @@ mod tests {
             reaches: vec![
                 Reach {
                     points: vec![point(-0.2, 300.0, 3.0), point(-0.1, 120.0, 3.5), meeting],
-                    downstream: Some(2),
+                    downstream: Downstream::Reach(2),
                 },
                 Reach {
                     points: vec![point(0.2, 90.0, 2.0), meeting],
-                    downstream: Some(2),
+                    downstream: Downstream::Reach(2),
                 },
                 Reach {
                     points: vec![meeting, mouth],
-                    downstream: None,
+                    downstream: Downstream::Nothing,
                 },
             ],
+            bodies: Vec::new(),
         }
     }
 
@@ -927,9 +1250,9 @@ mod tests {
             changed(|all| all.reaches[0].points[0].direction = [0.0; 3]),
             changed(|all| all.reaches[0].points[1].bed_elevation_m = 400.0),
             changed(|all| all.reaches[0].points[1].direction = all.reaches[0].points[0].direction),
-            changed(|all| all.reaches[1].downstream = Some(3)),
-            changed(|all| all.reaches[1].downstream = Some(0)),
-            changed(|all| all.reaches[2].downstream = Some(2)),
+            changed(|all| all.reaches[1].downstream = Downstream::Reach(3)),
+            changed(|all| all.reaches[1].downstream = Downstream::Reach(0)),
+            changed(|all| all.reaches[2].downstream = Downstream::Reach(2)),
         ];
         for water in not_water {
             let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
@@ -944,13 +1267,14 @@ mod tests {
             reaches: vec![
                 Reach {
                     points: vec![a, b],
-                    downstream: Some(1),
+                    downstream: Downstream::Reach(1),
                 },
                 Reach {
                     points: vec![b, a],
-                    downstream: Some(0),
+                    downstream: Downstream::Reach(0),
                 },
             ],
+            bodies: Vec::new(),
         };
         assert_refused(ring.validate());
     }
@@ -981,16 +1305,23 @@ mod tests {
 
     #[test]
     fn a_piece_of_reaches_cut_short_is_refused() {
+        const REACH_COUNT: u32 = 3;
         let stored = StoredReach {
             reach: two_streams_and_a_river().reaches[0].clone(),
             greatest_inflow: None,
         };
         let mut bytes = Vec::new();
-        stored.encode(&mut bytes);
-        assert_eq!(StoredReach::decode_piece(&bytes, 1).unwrap(), [stored]);
-        assert_refused(StoredReach::decode_piece(&bytes, 2));
+        encode_reach(
+            &stored.reach,
+            stored.greatest_inflow,
+            REACH_COUNT,
+            &mut bytes,
+        );
+        let decode = |rest: &mut ByteReader<'_>| StoredReach::decode(rest, REACH_COUNT);
+        assert_eq!(decode_piece(&bytes, 1, decode).unwrap(), [stored]);
+        assert_refused(decode_piece(&bytes, 2, decode));
         bytes.truncate(bytes.len() - POINT_BYTES);
-        assert_refused(StoredReach::decode_piece(&bytes, 1));
+        assert_refused(decode_piece(&bytes, 1, decode));
     }
 
     const SHARES: u32 = 16;
@@ -1029,7 +1360,7 @@ mod tests {
                         point_at(0.3, 0.1, 250.0, SIDE_FLOW_M3_PER_S),
                         meeting,
                     ],
-                    downstream: Some(2),
+                    downstream: Downstream::Reach(2),
                 },
                 Reach {
                     points: vec![
@@ -1038,7 +1369,7 @@ mod tests {
                         point_at(0.2, 0.0, 140.0, MAIN_FLOW_M3_PER_S),
                         meeting,
                     ],
-                    downstream: Some(2),
+                    downstream: Downstream::Reach(2),
                 },
                 Reach {
                     points: vec![
@@ -1046,9 +1377,10 @@ mod tests {
                         point_at(0.4, 0.0, 60.0, JOINED_FLOW_M3_PER_S),
                         point_at(0.5, 0.0, 0.0, JOINED_FLOW_M3_PER_S),
                     ],
-                    downstream: None,
+                    downstream: Downstream::Nothing,
                 },
             ],
+            bodies: Vec::new(),
         }
     }
 
@@ -1183,7 +1515,7 @@ mod tests {
             }
         }
         let tiles_with_reaches = (0..grid.sample_count())
-            .filter(|&tile| !reader.index.reaches_near(tile).is_empty())
+            .filter(|&tile| !reader.index.reaches.of_tile(tile).is_empty())
             .count();
         assert!(tiles_with_reaches > 0 && tiles_with_reaches < grid.sample_count() / 4);
         let creeks_head = water.reaches[CREEK].points[0].place();
@@ -1197,35 +1529,301 @@ mod tests {
         let mut inflows = water.greatest_inflows();
         assert_eq!(inflows[RIVER_BELOW], Some(RIVER_ABOVE as u32));
         inflows[RIVER_BELOW] = Some(CREEK as u32);
-        let mut piece = Vec::new();
-        for (reach, greatest_inflow) in water.reaches.iter().zip(inflows) {
-            let stored = StoredReach {
-                reach: reach.clone(),
-                greatest_inflow,
-            };
-            stored.encode(&mut piece);
-        }
-        let pieces = [piece, ReachIndex::new(&water, index_grid()).encode()];
+        let reach_count = water.reaches.len() as u32;
+        let (reaches, mut pieces) = PieceRun::cut(reach_count, PIECE_BYTES, |number, into| {
+            let number = number as usize;
+            encode_reach(&water.reaches[number], inflows[number], reach_count, into);
+        });
+        pieces.push(Index::new(&water, index_grid()).encode());
         let description = Description {
-            reach_count: water.reaches.len() as u32,
             point_count: water.point_count() as u32,
             index_grid: index_grid(),
-            first_reaches: vec![0],
+            reaches,
+            bodies: PieceRun::cut(0, PIECE_BYTES, |_, _| ()).0,
         };
-        let mut described = description.encode();
         let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
-        let description_len = Description::encoded_len(pieces.len()).unwrap();
         writer
-            .begin_section(SECTION_NAME, SectionKind::Water, description_len)
+            .write_described_pieces(&description, &pieces)
             .unwrap();
-        for piece in &pieces {
-            let deflated = DeflatedPiece::new(piece).unwrap();
-            writer
-                .write_piece(&deflated.deflated, u64::from(deflated.inflated_len))
-                .unwrap();
-            deflated.encode_lengths(&mut described);
-        }
-        writer.end_section(described).unwrap();
         assert_refused(read(writer.finish().unwrap().into_inner()));
+    }
+
+    fn equator(angle_rad: f64) -> DVec3 {
+        DVec3::new(angle_rad.cos(), angle_rad.sin(), 0.0)
+    }
+
+    /// The places this far from a middle, this many of them, going once round it.
+    fn places_round(middle: DVec3, radius_rad: f64, count: u32) -> Vec<DVec3> {
+        let middle = middle.normalize();
+        let across = middle.any_orthonormal_vector();
+        let up = middle.cross(across);
+        let place = |number: u32| {
+            let turn_rad = TAU * f64::from(number) / f64::from(count);
+            let off = across * turn_rad.cos() + up * turn_rad.sin();
+            middle * radius_rad.cos() + off * radius_rad.sin()
+        };
+        (0..count).map(place).collect()
+    }
+
+    const LAKE_CORNERS: u32 = 12;
+
+    /// A body with no way out whose outline's corners are this far from its middle.
+    fn lake(middle: DVec3, radius_rad: f64, water_elevation_m: f32) -> WaterBody {
+        let corners = places_round(middle, radius_rad, LAKE_CORNERS);
+        WaterBody {
+            outline: corners
+                .iter()
+                .map(|corner| corner.as_vec3().to_array())
+                .collect(),
+            water_elevation_m,
+            outlet: None,
+        }
+    }
+
+    const LAKE_ANGLE_RAD: f64 = 0.5;
+    const LAKE_RADIUS_RAD: f64 = 0.1;
+    const LAKE_ELEVATION_M: f32 = 100.0;
+    const STREAM: usize = 0;
+    const RIVER_OUT: usize = 1;
+
+    /// A stream running east along the equator into a lake, and a river out of the lake's far
+    /// side to the sea. The river's sill stands higher than the bed the stream comes in on.
+    fn a_lake_on_a_river() -> Water {
+        Water {
+            reaches: vec![
+                Reach {
+                    points: vec![
+                        point_at(0.2, 0.0, 300.0, 4.0),
+                        point_at(0.3, 0.0, 200.0, 5.0),
+                        point_at(0.45, 0.0, 90.0, 6.0),
+                    ],
+                    downstream: Downstream::Body(0),
+                },
+                Reach {
+                    points: vec![
+                        point_at(0.55, 0.0, 95.0, 5.5),
+                        point_at(0.7, 0.0, 40.0, 5.5),
+                        point_at(0.8, 0.0, 0.0, 5.5),
+                    ],
+                    downstream: Downstream::Nothing,
+                },
+            ],
+            bodies: vec![WaterBody {
+                outlet: Some(RIVER_OUT as u32),
+                ..lake(equator(LAKE_ANGLE_RAD), LAKE_RADIUS_RAD, LAKE_ELEVATION_M)
+            }],
+        }
+    }
+
+    #[test]
+    fn water_with_a_body_reads_back_as_written_whole_and_body_by_body() {
+        let water = a_lake_on_a_river();
+        for piece_bytes in [ONE_REACH_A_PIECE, PIECE_BYTES] {
+            let file = file_in_pieces_of(&water, piece_bytes);
+            assert_eq!(read(file.clone()).unwrap().as_ref(), Some(&water));
+            let reader = WaterReader::open(file).unwrap().unwrap();
+            assert_eq!(reader.body_count(), 1);
+            assert_eq!(reader.bodies(&[0]).unwrap(), water.bodies);
+            assert_eq!(reader.reaches(&[1, 0]).unwrap()[1], water.reaches[STREAM]);
+            assert_refused(reader.bodies(&[1]));
+        }
+    }
+
+    #[test]
+    fn a_reach_into_a_body_brings_its_flow_to_its_very_last_point() {
+        let water = a_lake_on_a_river();
+        let curves = water.curves();
+        let last = curves.segment_count(STREAM) - 1;
+        assert_eq!(curves.place_at(STREAM, last, 0.5).flow_m3_per_s, 5.5);
+    }
+
+    fn changed_lake(change: impl FnOnce(&mut Water)) -> Water {
+        let mut water = a_lake_on_a_river();
+        change(&mut water);
+        water
+    }
+
+    #[test]
+    fn reaches_and_bodies_that_do_not_meet_in_the_water_are_refused() {
+        a_lake_on_a_river().validate().unwrap();
+        let outside_the_lake = 0.35_f32;
+        let above_the_water = 150.0_f32;
+        let not_water = [
+            changed_lake(|all| all.reaches[STREAM].downstream = Downstream::Body(1)),
+            changed_lake(|all| {
+                all.reaches[STREAM].points[2] = point_at(outside_the_lake, 0.0, 90.0, 6.0)
+            }),
+            changed_lake(|all| all.reaches[STREAM].points[2].bed_elevation_m = above_the_water),
+            changed_lake(|all| all.bodies[0].outlet = Some(5)),
+            changed_lake(|all| all.reaches[RIVER_OUT].points[0] = point_at(0.65, 0.0, 95.0, 5.5)),
+            changed_lake(|all| all.reaches[RIVER_OUT].points[0].bed_elevation_m = above_the_water),
+        ];
+        for water in not_water {
+            assert_refused(water.validate());
+        }
+    }
+
+    #[test]
+    fn the_reach_that_leaves_a_body_is_flowed_into_by_no_reach_and_leaves_no_other_body() {
+        let joined_at_the_sill = changed_lake(|all| {
+            let sill = all.reaches[RIVER_OUT].points[0];
+            all.reaches.push(Reach {
+                points: vec![point_at(0.5, 0.05, 120.0, 1.0), sill],
+                downstream: Downstream::Reach(RIVER_OUT as u32),
+            });
+        });
+        assert_refused(joined_at_the_sill.validate());
+
+        let pond_at_the_sill = |outlet| {
+            changed_lake(|all| {
+                all.bodies.push(WaterBody {
+                    outlet,
+                    ..lake(equator(0.56), 0.02, LAKE_ELEVATION_M)
+                });
+            })
+        };
+        pond_at_the_sill(None).validate().unwrap();
+        assert_refused(pond_at_the_sill(Some(RIVER_OUT as u32)).validate());
+    }
+
+    #[test]
+    fn water_that_flows_round_in_a_ring_through_a_body_is_refused() {
+        let leaving_and_coming_back = |downstream| {
+            changed_lake(|all| {
+                all.reaches[RIVER_OUT] = Reach {
+                    points: vec![
+                        point_at(0.55, 0.0, 95.0, 5.5),
+                        point_at(0.7, 0.0, 94.0, 5.5),
+                        point_at(0.52, 0.02, 93.0, 5.5),
+                    ],
+                    downstream,
+                };
+            })
+        };
+        leaving_and_coming_back(Downstream::Nothing)
+            .validate()
+            .unwrap();
+        assert_refused(leaving_and_coming_back(Downstream::Body(0)).validate());
+    }
+
+    fn only(body: WaterBody) -> Water {
+        Water {
+            reaches: Vec::new(),
+            bodies: vec![body],
+        }
+    }
+
+    #[test]
+    fn an_outline_that_could_not_be_is_refused() {
+        let pond = || lake(equator(0.0), 0.2, 0.0);
+        only(pond()).validate().unwrap();
+        let changed = |change: fn(&mut WaterBody)| {
+            let mut body = pond();
+            change(&mut body);
+            only(body)
+        };
+        let round_the_equator = places_round(DVec3::Z, FRAC_PI_2, 4);
+        let not_bodies = [
+            changed(|body| body.outline.truncate(2)),
+            changed(|body| body.outline[1] = body.outline[0]),
+            changed(|body| body.outline[0] = [0.0; 3]),
+            changed(|body| body.water_elevation_m = f32::NAN),
+            changed(|body| body.outline.swap(1, 2)),
+            only(WaterBody {
+                outline: round_the_equator
+                    .iter()
+                    .map(|corner| corner.as_vec3().to_array())
+                    .collect(),
+                ..pond()
+            }),
+        ];
+        for water in not_bodies {
+            assert_refused(water.validate());
+        }
+    }
+
+    fn two_lakes(second_angle_rad: f64, second_radius_rad: f64) -> Water {
+        Water {
+            reaches: Vec::new(),
+            bodies: vec![
+                lake(equator(LAKE_ANGLE_RAD), LAKE_RADIUS_RAD, LAKE_ELEVATION_M),
+                lake(
+                    equator(second_angle_rad),
+                    second_radius_rad,
+                    POND_ELEVATION_M,
+                ),
+            ],
+        }
+    }
+
+    const POND_ELEVATION_M: f32 = 120.0;
+    const POND_RADIUS_RAD: f64 = 0.03;
+
+    #[test]
+    fn outlines_that_cross_are_refused_and_one_inside_another_or_apart_is_taken() {
+        two_lakes(1.0, LAKE_RADIUS_RAD).validate().unwrap();
+        two_lakes(LAKE_ANGLE_RAD, POND_RADIUS_RAD)
+            .validate()
+            .unwrap();
+        assert_refused(two_lakes(0.62, LAKE_RADIUS_RAD).validate());
+    }
+
+    #[test]
+    fn a_place_has_the_water_of_the_innermost_body_whichever_is_listed_first() {
+        let pond_in_a_lake = two_lakes(LAKE_ANGLE_RAD, POND_RADIUS_RAD);
+        let mut pond_first = pond_in_a_lake.clone();
+        pond_first.bodies.reverse();
+        for water in [pond_in_a_lake, pond_first] {
+            let reader = WaterReader::open(file_with(Some(&water))).unwrap().unwrap();
+            let elevation_at = |angle_rad: f64| {
+                let whole = water.body_at(equator(angle_rad));
+                let by_place = reader.body_at(equator(angle_rad)).unwrap();
+                assert_eq!(by_place.as_ref().map(|(number, _)| *number), whole);
+                by_place.map(|(_, body)| body.water_elevation_m)
+            };
+            assert_eq!(elevation_at(LAKE_ANGLE_RAD), Some(POND_ELEVATION_M));
+            assert_eq!(elevation_at(LAKE_ANGLE_RAD + 0.07), Some(LAKE_ELEVATION_M));
+            assert_eq!(elevation_at(LAKE_ANGLE_RAD + 0.3), None);
+        }
+    }
+
+    #[test]
+    fn a_body_across_a_cube_edge_and_one_round_a_cube_corner_hold_all_that_lies_inside() {
+        const WIDE_RADIUS_RAD: f64 = 0.3;
+        const PLACES_ROUND: u32 = 16;
+        for middle in [DVec3::new(1.0, 1.0, 0.0), DVec3::ONE] {
+            let water = only(lake(middle, WIDE_RADIUS_RAD, LAKE_ELEVATION_M));
+            water.validate().unwrap();
+            let reader = WaterReader::open(file_with(Some(&water))).unwrap().unwrap();
+            let body_at = |place: DVec3| {
+                let by_place = reader.body_at(place).unwrap().map(|(number, _)| number);
+                assert_eq!(by_place, water.body_at(place));
+                by_place
+            };
+            for inside_rad in [0.0, 0.1, 0.2, 0.28] {
+                for place in places_round(middle, inside_rad, PLACES_ROUND) {
+                    assert_eq!(body_at(place), Some(0), "{inside_rad} from {middle}");
+                }
+            }
+            for place in places_round(middle, 0.4, PLACES_ROUND) {
+                assert_eq!(body_at(place), None);
+            }
+            assert_eq!(body_at(-middle), None);
+            let grid = reader.index_grid();
+            let tiles_listing = (0..grid.sample_count())
+                .filter(|&tile| !reader.index.bodies.of_tile(tile).is_empty())
+                .count();
+            assert!(tiles_listing < grid.sample_count() / 4);
+        }
+    }
+
+    #[test]
+    fn a_body_draining_into_a_body_with_no_way_out_is_taken_and_reads_back() {
+        let water = changed_lake(|all| {
+            all.reaches[RIVER_OUT].downstream = Downstream::Body(1);
+            all.bodies.push(lake(equator(0.8), 0.05, 0.0));
+        });
+        water.validate().unwrap();
+        assert_eq!(read(file_with(Some(&water))).unwrap(), Some(water));
     }
 }

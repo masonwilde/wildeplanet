@@ -19,7 +19,7 @@ use super::solid_elevation_m;
 use crate::cube::{CubeGrid, Face};
 use crate::deflate::{map_in_parallel, thread_count};
 use crate::planet_ground::is_under_sea;
-use crate::water::{Reach, ReachPoint, Water};
+use crate::water::{Downstream, Reach, ReachPoint, Water};
 
 /// The widest grid the water is routed on, in cells a face side. The rivers of a ground wider
 /// than this are the same whatever its width.
@@ -193,21 +193,24 @@ pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid
                     points.push(point(below, cell));
                     return Reach {
                         points,
-                        downstream: None,
+                        downstream: Downstream::Nothing,
                     };
                 }
                 points.push(point(below, below));
                 if starts_reach(below) {
                     return Reach {
                         points,
-                        downstream: Some(reach_from[below]),
+                        downstream: Downstream::Reach(reach_from[below]),
                     };
                 }
                 cell = below;
             }
         })
         .collect();
-    Water { reaches }
+    Water {
+        reaches,
+        bodies: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -252,7 +255,7 @@ mod tests {
                 assert!(!is_under_sea(ground_m), "a river in the sea");
                 assert!(point.bed_elevation_m <= f32::from(ground_m));
             }
-            if reach.downstream.is_none() {
+            if reach.downstream == Downstream::Nothing {
                 let ground_m = solid_elevation_m(point_direction(last), 3);
                 assert!(
                     is_under_sea(ground_m),
@@ -275,7 +278,7 @@ mod tests {
                 .collect();
             assert!(flows.windows(2).all(|pair| pair[0] <= pair[1]), "{flows:?}");
             assert!(flows[0] >= MIN_RIVER_FLOW_M3_PER_S as f32);
-            if let Some(downstream) = reach.downstream {
+            if let Downstream::Reach(downstream) = reach.downstream {
                 joined += 1;
                 let before_the_meeting = flows[flows.len() - 2];
                 let after = rivers.reaches[downstream as usize].points[0].flow_m3_per_s;

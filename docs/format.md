@@ -363,37 +363,53 @@ No section holds a `Curve` itself yet. The watercourses' reaches run on the same
 
 ## The water
 
-One section named `water` (`water::SECTION_NAME`), kind 4. A file may have
-none. Where the planet's water runs, river or creek, as reaches: lines of points from upstream
-down, each reach flowing into at most one other, so the watercourses are trees with their
-roots at the mouths.
+One section named `water` (`water::SECTION_NAME`), kind 4. A file may have none. It holds the
+planet's water off the sea.
 
-The section is pieces deflated apart, one after another: `P` pieces of reaches, then one
-piece that is the index. It is read whole, or by place: the index says which reaches run near
-a tile, and only the pieces holding those are inflated.
+- Where water runs, river or creek, as reaches: lines of points from upstream down, each
+  flowing into at most one other reach or one body.
+- Where water stands, lake or pond, as bodies: an outline and the height of the water.
+
+The section is pieces deflated apart, one after another: `P` pieces of reaches, `Q` pieces of
+bodies, then one piece that is the index. It is read whole, or by place: the index says which
+reaches and bodies are near a tile, and only the pieces holding those are inflated.
 
 Its description:
 
 | Part | Bytes |
 |---|---|
 | reaches | `u32` |
-| points in all | `u32` |
+| reach points in all | `u32` |
+| bodies | `u32` |
 | the index's tiles a face side, 1 to 1,024 (`MAX_INDEX_CELLS_PER_SIDE`) | `u32` |
 | pieces of reaches, `P`, 0 only where there are no reaches | `u32` |
-| the number of the first reach of each piece, the first 0, rising | `P` × `u32` |
-| for each piece, the index last: deflated length, inflated length | (`P` + 1) × 2 × `u32` |
+| pieces of bodies, `Q`, 0 only where there are no bodies | `u32` |
+| the number of the first reach of each piece of reaches, the first 0, rising | `P` × `u32` |
+| the number of the first body of each piece of bodies, the first 0, rising | `Q` × `u32` |
+| for each piece, the index last: deflated length, inflated length | (`P` + `Q` + 1) × 2 × `u32` |
 
-A piece of reaches, inflated. A reach's number is its place in the writer's list, and the
-pieces hold the reaches in that order:
+Reaches and bodies together are no more than `u32::MAX` − 16. A reach's number and a body's
+number are their places in the writer's lists, and the pieces hold them in that order.
+
+A piece of reaches, inflated:
 
 | Part | Bytes |
 |---|---|
 | for each reach: its points | `u32` |
-| the reach it flows into, by number, `u32::MAX` for none | `u32` |
+| what it flows into: a reach's number, or the reach count plus a body's number, or `u32::MAX` for nothing | `u32` |
 | the reach flowing into it whose curve it follows (below), by number, `u32::MAX` for none | `u32` |
 | then for each point: direction from the planet's middle, unit length | 3 × `f32` |
 | bed elevation, metres from sea level | `f32` |
 | flow, m³/s, the year's mean | `f32` |
+
+A piece of bodies, inflated:
+
+| Part | Bytes |
+|---|---|
+| for each body: its outline's corners | `u32` |
+| the reach that leaves it, by number, `u32::MAX` for none | `u32` |
+| the water's elevation, metres from sea level | `f32` |
+| then for each corner: direction from the planet's middle | 3 × `f32` |
 
 The index piece, inflated. Its tiles are the cells of a `CubeGrid` of the side the description
 says, in grid order. The grid is the section's own and the writer's choice
@@ -403,17 +419,67 @@ says, in grid order. The grid is the section's own and the writer's choice
 |---|---|
 | for each tile, where its reaches begin in the list below, then where the last tile's end | (tiles + 1) × `u32` |
 | reach numbers, each tile's rising | `u32` each |
+| for each tile, where its bodies begin in the list below, then where the last tile's end | (tiles + 1) × `u32` |
+| body numbers, each tile's rising | `u32` each |
 
 - A tile lists every reach whose curve crosses it, and reaches that pass within a tile of it.
   The writer finds a reach's tiles by looking along its curve at places no more than half the
   narrowest tile's width apart, and lists the reach in each tile found and the eight round it.
-- A writer begins a new piece of reaches once the last holds 64 KiB (`PIECE_BYTES`). A reader
-  after one reach inflates its piece, so a writer that lists its reaches place by place makes
-  a tile's reaches cheap to read.
+- A tile lists every body any of whose inside lies in it: the tiles found along its outline
+  as a reach's are, and every tile inside those.
+- A writer begins a new piece once the last holds 64 KiB (`PIECE_BYTES`). A reader after one
+  reach inflates its piece, so a writer that lists its reaches place by place makes a tile's
+  reaches cheap to read.
 - A reach stores the reach it follows so that its curve can be worked out from three reaches:
   itself, the one it flows into and the one it follows.
 
-- A reach that flows into none ends at a mouth, or wherever its water goes no further.
+### Bodies of standing water
+
+**The water fills the ground.** Inside a body's outline, ground under the water's elevation
+is under water, at whatever detail a reader has its ground, and ground over it is dry.
+
+- The outline is not the shore. The shore is where the water's elevation meets the ground,
+  so it sharpens with the ground's detail. Ground over the water inside the outline is an
+  island.
+- Only the outline decides where. A hollow inside it and under the water is wet whether or
+  not the ground joins it to the rest. A writer that wants a hollow dry draws the outline
+  round it.
+- The water lies on the ground's top. Air inside a column under a body is air unless the
+  column says water.
+- The ground's columns say the floor. The file does not check that the ground has the
+  hollow, and a writer need not put a body's water on its columns as strata, though it may.
+- No depth is stored.
+
+**The outline** is corners joined by great-circle arcs, the last to the first.
+
+- It fits in half the sphere, and its inside is the side that does. A place is inside where
+  the outline goes round it (`WaterBody::contains`).
+- It does not cross itself, and two bodies' outlines do not cross. They may touch.
+- One outline may lie wholly inside another: a pond on an island in a lake. A place inside
+  several has the water of the innermost (`Water::body_at`, `innermost_body_containing`),
+  whatever order they are listed in.
+
+**Reaches meet a body** in its water: a reach that flows into a body ends inside the outline
+with its bed no higher than the water, and the reach that leaves begins inside likewise.
+
+- Reaches do not run through a body. A body's floor may lie under its sill.
+- The first point of the reach that leaves is the sill, and its bed the sill's height. How
+  far under the water it lies is not checked.
+- One reach at most leaves a body. No reach flows into that reach, and it leaves no other
+  body.
+- A reach that flows into a body brings its own flow to its last point, and its curve ends
+  there as at a mouth. What leaves need not be what enters.
+- A body nothing leaves ends its basin, as a reach flowing into nothing does.
+
+**The sea** is not a body. It is said by the columns: a column under the sea has salt water
+on top (`cover_with_sea`). The same rule fills it at finer detail: ground in or beside a
+column under the sea is under the sea wherever it stands below 0, so a coast is where the
+ground meets 0 and not a cell's edge. Ground below 0 with no sea column beside it is dry.
+This floods dry ground below 0 that a barrier narrower than a cell keeps the sea from.
+
+### Reaches
+
+- A reach that flows into nothing ends at a mouth, or wherever its water goes no further.
 - A reach ends at the very point the reach it flows into begins with, bit for bit. Several
   reaches may flow into one: a confluence is where a reach begins.
 - A bed is the watercourse's own, and may lie under the ground's `solid_elevation_m` where
@@ -428,7 +494,7 @@ runs from its point `n` to the next.
 | For a segment | Is |
 |---|---|
 | the point before a reach's first | the last but one point of the reach flowing into it whose last but one point has the greatest flow, the first such in the list; the mirrored point where no reach flows into it |
-| the point after a reach's last | the second point of the reach it flows into; the mirrored point where it flows into none |
+| the point after a reach's last | the second point of the reach it flows into; the mirrored point where it flows into nothing or into a body |
 | the bed's elevation at a share | straight between the segment's two points by the share |
 | the flow at a share | straight likewise; on the last segment of a reach that flows into another, the segment's first point's all the way |
 
@@ -448,21 +514,38 @@ runs from its point `n` to the next.
 | a bed higher than the point upstream of it in its reach | `a watercourse's bed rises downstream` |
 | a reach flowing into a place past the list's end | `a reach flows into one there is not` |
 | a reach whose last point is not the first of the one it flows into | `a reach does not end where the one it flows into begins` |
-| reaches flowing into each other in a ring | `reaches that flow round in a ring` |
+| water flowing round in a ring, by reaches or through bodies | `water that flows round in a ring` |
+| a reach flowing into a body past the list's end | `a reach flows into a body there is not` |
+| a reach meeting a body, at its last point flowing in or its first leaving, outside the outline or with its bed over the water | `a reach meets a body outside its outline or over its water` |
+| a body left by a reach past the list's end | `a body is left by a reach there is not` |
+| one reach leaving two bodies | `a reach leaves two bodies` |
+| a reach flowing into the reach that leaves a body | `a reach flows into the reach that leaves a body` |
+| an outline of fewer than three corners | `an outline of fewer than three corners` |
+| a corner or a water elevation that is not a number, or a corner of no length | `a body of water that could not be` |
+| two corners one after the other with one direction, the last and first among them | `an outline through one place twice running` |
+| an outline that does not fit in half the sphere | `an outline wider than half the sphere` |
+| an outline two of whose sides cross | `an outline that crosses itself` |
+| two bodies whose outlines cross | `two bodies of water whose outlines cross` |
+| more than `u32::MAX` − 16 reaches and bodies | `more reaches and bodies than a file counts` |
 | counts in the description that are not the section's | `water that is not what its description counts` |
 | a section named `water` of another kind | `a section named water that is no water` |
 | an index of no tiles or of more than 1,024 a face side | `a water index of no tiles or too many` |
-| first reach numbers that do not begin at 0 and rise, or pieces of reaches where there are no reaches | `pieces of reaches that do not follow one another` |
-| a piece that holds another count of reaches than the first reach numbers say | `a piece that does not hold the reaches it is said to` |
-| a reach saying more points than its piece has bytes for | `a reach of more points than its piece holds` |
-| index bytes that are not a start a tile and one more, rising to the count of the numbers after | `a water index that is not one` |
-| an index naming a reach past the last | `a water index naming a reach there is not` |
+| first numbers that do not begin at 0 and rise, or pieces of reaches or bodies where there are none | `pieces of water that do not follow one another` |
+| a piece that holds another count than the first numbers say | `a piece that does not hold what it is said to` |
+| a reach saying more points than its piece has bytes for, an outline more corners | `a reach of more points than its piece holds`, `an outline of more corners than its piece holds` |
+| index bytes that are not, twice over, a start a tile and one more, rising to the count of the numbers after | `a water index that is not one` |
+| an index naming a reach or a body past the last | `a water index naming a reach or a body there is not` |
 | on reading the whole: a reach stored as following another than the one bringing it the most water | `a reach said to follow another than brings it the most water` |
-| `WaterReader::reaches` or `curves` asked for a number past the last | `a reach there is not` |
+| `WaterReader` asked for a number past the last | `a reach or a body there is not` |
 
-A reach read by place is checked alone: its points, its bed, and that it is the bytes its
-piece says. What ties reaches together (that a reach ends where the next begins, no rings, the
-reach followed) is checked when the whole is read.
+- An end of one side nearer than 1e-12 radians to another side's great circle touches it and
+  does not cross it.
+- Outlines are set against each other only where both run in or beside one tile of a grid of
+  64 a face side, and an outline's sides each against each other.
+- A reach or a body read by place is checked alone: a reach's points and bed, a body's
+  outline, and that it is the bytes its piece says. What ties them together (that a reach
+  ends where the next begins or in a body's water, no rings, no crossing outlines, the reach
+  followed) is checked when the whole is read.
 
 ## The fields this crate names
 
@@ -841,8 +924,13 @@ where each block lies. Every read is through `&self`.
 |---|---|
 | `SECTION_NAME` | `water` |
 | `ReachPoint { direction, bed_elevation_m, flow_m3_per_s }` | a point a reach runs through |
-| `Reach { points, downstream }` | a line of points from upstream down, and the place in the list of the reach it flows into |
-| `Water { reaches }` | every reach |
+| `Reach { points, downstream }` | a line of points from upstream down, and what it flows into |
+| `Downstream::{Nothing, Reach(u32), Body(u32)}` | what a reach flows into, a reach or a body by its place in the list |
+| `WaterBody { outline, water_elevation_m, outlet }` | a body of standing water: its outline's corners, its water's height and the reach that leaves it |
+| `.contains(direction)` | whether a place lies inside the outline |
+| `innermost_body_containing(bodies with their numbers, direction)` | the number of the body whose water a place has, `None` inside none |
+| `Water { reaches, bodies }` | every reach and every body |
+| `.body_at(direction)` | `innermost_body_containing` over every body |
 | `.point_count()` | the points of every reach summed |
 | `.validate()` | refuses what the file refuses |
 | `.curves()` | the `ReachCurves` of water that `validate` takes |
@@ -854,8 +942,11 @@ where each block lies. Every read is through `&self`.
 | `DEFAULT_INDEX_CELLS_PER_SIDE`, `MAX_INDEX_CELLS_PER_SIDE` | 128; 1,024 |
 | `PlanetWriter::write_water(&Water, index_grid)` | writes the section with its index on that `CubeGrid` |
 | `PlanetReader::water()` | the file's water whole, `None` where it has none |
-| `WaterReader::open(impl ReadAt)` | reads the index and no reach, `None` where the file has no water section. Holds 4 bytes a tile and 4 a listing |
-| `.reach_count()`, `.index_grid()` | how many reaches; the index's `CubeGrid` |
+| `WaterReader::open(impl ReadAt)` | reads the index and no reach or body, `None` where the file has no water section. Holds 8 bytes a tile and 4 a listing |
+| `.reach_count()`, `.body_count()`, `.index_grid()` | how many reaches; how many bodies; the index's `CubeGrid` |
+| `.bodies_near(face, row, column)` | the numbers of the bodies any of whose inside lies in or beside a tile of the index, rising. Panics for a tile off its face |
+| `.bodies(&[u32])` | those `WaterBody`s in the order asked, inflating each piece once |
+| `.body_at(direction)` | the number and the body `Water::body_at` gives, reading only the bodies near the place's tile |
 | `.reaches_near(face, row, column)` | the numbers of the reaches in or beside a tile of the index, rising. Panics for a tile off its face |
 | `.reaches(&[u32])` | those `Reach`es in the order asked, inflating each piece once |
 | `.curves(&[u32])` | their `ReachCurve`s, equal to `Water::curves()`'s, reading also the reach each flows into and the one it follows |
@@ -1163,8 +1254,14 @@ default layout.
 
 - Since `air` and `gas` joined the names a file lists, every file is 8 bytes longer than the
   table says (measured at 128 a face: 4,109,450 bytes under a name 3 letters shorter).
-- The section was named `watercourses` when these were measured. Named `water`, each file
-  is 8 bytes shorter (worked out, not measured again).
+- The section was named `watercourses` when these were measured. Named `water`, the file at
+  1,024 is 7 bytes shorter, 45,447,782 (measured).
+- With bodies of standing water in the section, of which the test planet has none, the
+  section at 1,024 is 172,877 bytes and inflates to 1,022,028, and the file is 45,449,089
+  (measured). The 393,220 bytes more inflated are the index's starts for the bodies, all 0,
+  which deflate to 1,304. The file grew 3 bytes more than the section: the description is 8
+  bytes longer and the directory it lies in is deflated. The index then opens in 1.2 ms,
+  having twice the starts to inflate (measured, one run).
 - Since the watercourses are in pieces with an index (measured 2026-12-15), the section is
   72,952 bytes at 128 a face and 171,573 at 1,024 and 8,192, and the files 4,135,474,
   45,447,789 and 723,088,233 bytes. At 1,024 the section inflates to 628,808 bytes (worked
