@@ -8,7 +8,8 @@
 //! [`MIN_RIVER_FLOW_M3_PER_S`] or more are river.
 //!
 //! Ground the flood stands over at one level, of more than [`MIN_LAKE_CELLS`] cells joined by
-//! their sides, is a lake: its water stands at that level, its outline runs round its cells,
+//! their sides, is a lake: its water stands at that level, its outline follows the ground's
+//! contour at that level round its cells,
 //! the rivers that reach it end in it and one river leaves it, by the first of its cells the
 //! flood reached. The ground under it is left as it was. A
 //! smaller hollow has no lake: the river's bed is cut down through its rim and stays as low
@@ -141,7 +142,6 @@ struct CellSide {
     /// The side's two ends, each said by the cells that meet there, which every cell at the
     /// corner says alike.
     ends: [Vec<usize>; 2],
-    end_directions: [DVec3; 2],
     /// The cell across the side.
     neighbour: usize,
 }
@@ -171,22 +171,21 @@ fn cell_sides(grid: CubeGrid, (face, row, column): (Face, u32, u32)) -> [CellSid
         );
         CellSide {
             ends: corners.map(|(row, column)| grid.samples_meeting_at_corner(face, row, column)),
-            end_directions: corners
-                .map(|(row, column)| grid.direction_at(face, f64::from(column), f64::from(row))),
             neighbour: grid.sample_index(neighbour_face, neighbour_row, neighbour_column),
         }
     })
 }
 
-/// The closed lines that bound some cells joined by their sides, each as its corners in
-/// order: the line round the outside, and one round each hole. Where two of the cells meet
-/// only at a corner a line passes that corner twice and does not cross itself there.
+/// The closed lines that bound some cells joined by their sides, each as the sides it runs
+/// along in order, a side said by the cell inside it and the cell outside: the line round the
+/// outside, and one round each hole. Where two of the cells meet only at a corner a line
+/// passes that corner twice and does not cross itself there.
 fn bounding_lines(
     grid: CubeGrid,
     places: &[(Face, u32, u32)],
     cells: &[usize],
     is_among: impl Fn(usize) -> bool,
-) -> Vec<Vec<DVec3>> {
+) -> Vec<Vec<(usize, usize)>> {
     let mut walked: HashSet<(usize, usize)> = HashSet::new();
     let mut lines = Vec::new();
     for &first_cell in cells {
@@ -195,13 +194,13 @@ fn bounding_lines(
             if !is_bounding || walked.contains(&(first_cell, first_side)) {
                 continue;
             }
-            let mut corners = Vec::new();
+            let mut sides_along = Vec::new();
             let (mut cell, mut side, mut toward) = (first_cell, first_side, 1);
             loop {
                 walked.insert((cell, side));
                 let sides = cell_sides(grid, places[cell]);
                 let corner = sides[side].ends[toward].clone();
-                corners.push(sides[side].end_directions[toward]);
+                sides_along.push((cell, sides[side].neighbour));
                 let mut came_along = sides[side].ends.clone();
                 loop {
                     let sides = cell_sides(grid, places[cell]);
@@ -223,7 +222,7 @@ fn bounding_lines(
                     break;
                 }
             }
-            lines.push(corners);
+            lines.push(sides_along);
         }
     }
     lines
@@ -298,25 +297,72 @@ fn lakes(
     (lakes, lake_of)
 }
 
-/// The outline of a lake: the line round the outside of its cells.
+/// Where a lake's outline crosses from a cell of the lake to the cell beyond: where the ground,
+/// taken as running straight between the two cells' middles, stands at the lake's level. Where
+/// the cell beyond does not stand that high, or is another lake's, the outline crosses half way,
+/// on the side between them, so two lakes' outlines never cross.
+fn shore_point(
+    middle_inside: DVec3,
+    middle_beyond: DVec3,
+    inside_m: i16,
+    beyond_m: i16,
+    level_m: i16,
+    is_beyond_in_a_lake: bool,
+) -> DVec3 {
+    let share = if beyond_m >= level_m && !is_beyond_in_a_lake {
+        (f64::from(level_m) - f64::from(inside_m)) / (f64::from(beyond_m) - f64::from(inside_m))
+    } else {
+        HALF_WAY
+    };
+    middle_inside.lerp(middle_beyond, share).normalize()
+}
+
+const HALF_WAY: f64 = 0.5;
+
+/// The outline of a lake: the ground's contour at the lake's level round the outside of its
+/// cells, a point on each side its cells show to the ground beyond ([`shore_point`]).
 fn outline(
     grid: CubeGrid,
     places: &[(Face, u32, u32)],
+    heights_m: &[i16],
     lake: &Lake,
     lake_of: &[u32],
 ) -> Vec<[f32; 3]> {
     let number = lake_of[lake.last_cell];
-    let (face, row, column) = places[lake.last_cell];
-    let inside = grid.sample_direction(face, row, column);
+    let middle = |cell: usize| {
+        let (face, row, column) = places[cell];
+        grid.sample_direction(face, row, column)
+    };
+    let inside = middle(lake.last_cell);
     bounding_lines(grid, places, &lake.cells, |cell| lake_of[cell] == number)
         .into_iter()
-        .map(|corners| WaterBody {
-            outline: corners
+        .map(|sides| {
+            let mut points: Vec<[f32; 3]> = sides
                 .iter()
-                .map(|corner| corner.as_vec3().to_array())
-                .collect(),
-            water_elevation_m: f32::from(lake.level_m),
-            outlet: None,
+                .map(|&(cell, beyond)| {
+                    shore_point(
+                        middle(cell),
+                        middle(beyond),
+                        heights_m[cell],
+                        heights_m[beyond],
+                        lake.level_m,
+                        lake_of[beyond] != NO_LAKE,
+                    )
+                    .as_vec3()
+                    .to_array()
+                })
+                .collect();
+            // Ground standing just at the level beyond two sides running one after the other
+            // puts both sides' points at its middle.
+            points.dedup();
+            if points.len() > 1 && points.first() == points.last() {
+                points.pop();
+            }
+            WaterBody {
+                outline: points,
+                water_elevation_m: f32::from(lake.level_m),
+                outlet: None,
+            }
         })
         .find(|body| body.contains(inside))
         .expect("one line runs round the outside of cells joined by their sides")
@@ -448,7 +494,7 @@ pub fn routed_water(
     let bodies = lakes
         .iter()
         .map(|lake| WaterBody {
-            outline: outline(grid, &places, lake, &lake_of),
+            outline: outline(grid, &places, &heights_m, lake, &lake_of),
             water_elevation_m: f32::from(lake.level_m),
             outlet: Some(reach_of[lake.last_cell]).filter(|_| is_sill(lake.last_cell)),
         })
@@ -626,6 +672,105 @@ mod tests {
             }
         }
         assert!(joined > 0, "no reach flows into another");
+    }
+
+    #[test]
+    fn a_rivers_bed_never_rises_along_it_nor_where_it_joins_another() {
+        let rivers = rivers_of(3);
+        for reach in &rivers.reaches {
+            let beds: Vec<f32> = reach
+                .points
+                .iter()
+                .map(|point| point.bed_elevation_m)
+                .collect();
+            assert!(beds.windows(2).all(|pair| pair[0] >= pair[1]), "{beds:?}");
+            if let Downstream::Reach(downstream) = reach.downstream {
+                let joined_at = rivers.reaches[downstream as usize].points[0].bed_elevation_m;
+                assert!(beds[beds.len() - 1] >= joined_at);
+            }
+        }
+    }
+
+    #[test]
+    fn every_river_runs_on_through_its_lakes_to_the_sea() {
+        let water = rivers_of(3);
+        let mut through_a_lake = 0;
+        for first in 0..water.reaches.len() {
+            let mut reach = &water.reaches[first];
+            for _ in 0..=water.reaches.len() {
+                match reach.downstream {
+                    Downstream::Nothing => break,
+                    Downstream::Reach(next) => reach = &water.reaches[next as usize],
+                    Downstream::Body(body) => {
+                        through_a_lake += 1;
+                        let outlet = water.bodies[body as usize]
+                            .outlet
+                            .expect("a lake a river runs into has a river leaving it");
+                        reach = &water.reaches[outlet as usize];
+                    }
+                }
+            }
+            assert_eq!(reach.downstream, Downstream::Nothing, "a ring of rivers");
+            let mouth = solid_elevation_m(point_direction(reach.points.last().unwrap()), 3);
+            assert!(is_under_sea(mouth), "a river ends on land at {mouth} m");
+        }
+        assert!(through_a_lake > 0, "no river runs through a lake");
+    }
+
+    /// Metres the ground rises a cell away from the bottom of a cone.
+    const CONE_RISE_M: f64 = 100.0;
+
+    #[test]
+    fn a_lakes_outline_runs_along_the_grounds_contour_at_its_level_and_round_its_cells() {
+        let grid = CubeGrid::new(32);
+        let places = cell_places(grid);
+        let bottom = grid.sample_index(Face::PlusX, 16, 16);
+        let middle = |cell: usize| {
+            let (face, row, column) = places[cell];
+            grid.sample_direction(face, row, column)
+        };
+        let cell_angle_rad = std::f64::consts::FRAC_PI_2 / f64::from(grid.cells_per_side());
+        let cone_m = |direction: DVec3| {
+            direction.angle_between(middle(bottom)) / cell_angle_rad * CONE_RISE_M
+        };
+        let heights_m: Vec<i16> = (0..places.len())
+            .map(|cell| cone_m(middle(cell)).round() as i16)
+            .collect();
+        let level_m: i16 = 450;
+        let mut cells = vec![bottom];
+        let mut unspread = vec![bottom];
+        while let Some(cell) = unspread.pop() {
+            for side in cell_sides(grid, places[cell]) {
+                if heights_m[side.neighbour] < level_m && !cells.contains(&side.neighbour) {
+                    cells.push(side.neighbour);
+                    unspread.push(side.neighbour);
+                }
+            }
+        }
+        let mut lake_of = vec![NO_LAKE; places.len()];
+        cells.iter().for_each(|&cell| lake_of[cell] = 0);
+        let lake = Lake {
+            last_cell: bottom,
+            level_m,
+            cells,
+        };
+
+        let body = WaterBody {
+            outline: outline(grid, &places, &heights_m, &lake, &lake_of),
+            water_elevation_m: f32::from(level_m),
+            outlet: None,
+        };
+        for point in &body.outline {
+            let off_m = cone_m(DVec3::from(point.map(f64::from))) - f64::from(level_m);
+            assert!(off_m.abs() < CONE_RISE_M / 4.0, "{off_m} m off the contour");
+        }
+        assert!(lake.cells.iter().all(|&cell| body.contains(middle(cell))));
+        Water {
+            reaches: Vec::new(),
+            bodies: vec![body],
+        }
+        .validate()
+        .unwrap();
     }
 
     #[test]

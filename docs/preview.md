@@ -77,7 +77,8 @@ Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a 
 2026-12-15, test planet of radius 166,886 m, seed 1, 1,024 cells a face, drawn at 512: the page
 is 8,228,226 bytes with 14 layers and the lines of 369 reaches, four to a segment. It was
 7,659,458 with one line a segment. With lakes it is 8,261,827 bytes: the lines of 376 reaches
-and the 12,634 sides of 276 outlines.
+and the 12,634 sides of 276 outlines. With outlines along the contour, 11,892 sides, it is
+8,254,909 bytes.
 
 The same day, release build, 16 threads, peak memory and time to write the page:
 

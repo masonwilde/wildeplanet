@@ -1071,8 +1071,11 @@ ground's if narrower, so a wider ground has the same rivers and lakes.
   - The lake drains by one cell, the first of its cells the flood reached. Any other of its
     cells that drained out of it is made to drain to that one, so one river leaves a lake.
   - Its water stands as high as its rim.
-  - Its outline runs round the outside of its cells, along their sides. Ground inside it that
-    stands over the water is an island.
+  - Its outline follows the ground's contour at the water's height round the outside of its
+    cells: a point on each side between a cell of the lake and one beyond, where the ground,
+    taken as straight between the two cells' middles, stands at that height. Where the cell
+    beyond stands lower or is another lake's, the point is on the side between them. Ground
+    inside it that stands over the water is an island.
   - A river that reaches it ends at the middle of the first of its cells, with its bed no
     higher than the water.
   - Where 1 m³/s or more leaves it, a reach begins at the middle of its last cell with its
@@ -1309,6 +1312,10 @@ default layout.
     drained out by another way than its first now drain by its first.
   - Beds lie 3 m under the ground on average and 31 m at the deepest, where they were 20 m
     and 566 m: the deep gorges were the ways out of hollows that are now lakes.
+- With outlines along the contour (measured the same day): the file is 45,642,227 bytes and
+  `water` 292,691, inflating to 1,159,808, 8,908 bytes less: 742 fewer points of 12 bytes,
+  where two sides running one after the other shared a point at the middle of a cell standing
+  just at the water's height.
   - `water` inflates to 1,168,716 bytes (worked out and matching: 143,112 of reaches,
     154,920 of bodies, 786,440 of the index's two lists of starts, 84,244 of its 11,086
     reach listings and 9,975 body listings).
