@@ -64,7 +64,7 @@ Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a 
 ### Measured
 
 2026-12-14, test planet of radius 166,886 m, seed 1, 1,024 cells a face, drawn at 512: the page
-is 7,623,356 bytes with 14 layers.
+is 7,392,290 bytes with 14 layers.
 
 ### Loose
 

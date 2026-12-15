@@ -140,14 +140,15 @@ pub fn column(
     radius_m: u32,
     biome: Option<Biome>,
 ) -> (ColumnState, Vec<Stratum>) {
-    let is_under_sea = is_under_sea(solid_elevation_m(direction, seed));
+    let solid_m = solid_elevation_m(direction, seed);
+    let is_under_sea = is_under_sea(solid_m);
     let layers: Vec<Layer> = relief::layers(direction, seed, f64::from(radius_m)).collect();
     let slope: DVec3 = layers.iter().map(|layer| layer.slope).sum();
     let broad_slope: DVec3 = layers[..BROAD_LAYER_COUNT as usize]
         .iter()
         .map(|layer| layer.slope)
         .sum();
-    let wear = wear::wear(slope.length(), is_under_sea);
+    let wear = wear::wear(slope.length(), f64::from(solid_m), is_under_sea);
     let older_strain = strain::strain(
         direction,
         relief::broad_elevation_m(direction, seed, BROAD_LAYER_COUNT),
