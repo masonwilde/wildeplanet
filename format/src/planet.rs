@@ -84,8 +84,8 @@ pub enum SectionKind {
     Ground,
     /// How the planet turns and goes round its star, all of it in the section's description.
     Orbit,
-    /// Where the planet's rivers run, as lines over the sphere, in one deflated piece.
-    Rivers,
+    /// Where the planet's water runs, as lines over the sphere, in one deflated piece.
+    Watercourses,
     /// A kind added since this reader was written, by its number.
     Other(u8),
 }
@@ -94,14 +94,14 @@ impl SectionKind {
     const FIELD_CODE: u8 = 1;
     const GROUND_CODE: u8 = 2;
     const ORBIT_CODE: u8 = 3;
-    const RIVERS_CODE: u8 = 4;
+    const WATERCOURSES_CODE: u8 = 4;
 
     fn code(self) -> u8 {
         match self {
             SectionKind::Field => Self::FIELD_CODE,
             SectionKind::Ground => Self::GROUND_CODE,
             SectionKind::Orbit => Self::ORBIT_CODE,
-            SectionKind::Rivers => Self::RIVERS_CODE,
+            SectionKind::Watercourses => Self::WATERCOURSES_CODE,
             SectionKind::Other(code) => code,
         }
     }
@@ -111,7 +111,7 @@ impl SectionKind {
             Self::FIELD_CODE => SectionKind::Field,
             Self::GROUND_CODE => SectionKind::Ground,
             Self::ORBIT_CODE => SectionKind::Orbit,
-            Self::RIVERS_CODE => SectionKind::Rivers,
+            Self::WATERCOURSES_CODE => SectionKind::Watercourses,
             other => SectionKind::Other(other),
         }
     }

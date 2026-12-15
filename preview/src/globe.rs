@@ -5,7 +5,7 @@ use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::field::Field;
 use wildeplanet_format::planet_ground::PlanetGround;
-use wildeplanet_format::rivers::{RiverPoint, Rivers};
+use wildeplanet_format::watercourses::{ReachPoint, Watercourses};
 
 use crate::layer::Layer;
 
@@ -34,8 +34,8 @@ pub const RIVER_LINE_END_NUMBERS: usize = 5;
 
 impl Globe {
     /// The globe with the planet's rivers drawn on it.
-    pub fn with_rivers(mut self, rivers: &Rivers) -> Globe {
-        let end = |point: &RiverPoint| {
+    pub fn with_rivers(mut self, rivers: &Watercourses) -> Globe {
+        let end = |point: &ReachPoint| {
             let [x, y, z] = point.direction;
             [x, y, z, point.bed_elevation_m, point.flow_m3_per_s]
         };

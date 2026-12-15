@@ -19,7 +19,7 @@ use super::solid_elevation_m;
 use crate::cube::{CubeGrid, Face};
 use crate::deflate::{map_in_parallel, thread_count};
 use crate::planet_ground::is_under_sea;
-use crate::rivers::{Reach, RiverPoint, Rivers};
+use crate::watercourses::{Reach, ReachPoint, Watercourses};
 
 /// The widest grid the water is routed on, in cells a face side. The rivers of a ground wider
 /// than this are the same whatever its width.
@@ -115,7 +115,7 @@ fn drainage(grid: CubeGrid, places: &[(Face, u32, u32)], heights_m: &[i16]) -> D
 
 /// The rivers of the test planet of a seed and a radius under a climate, for a ground on this
 /// grid. Where the planet has no sea it has no rivers.
-pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid) -> Rivers {
+pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid) -> Watercourses {
     let grid = CubeGrid::new(ground_grid.cells_per_side().min(ROUTING_CELLS_PER_SIDE));
     let places = cell_places(grid);
     let direction =
@@ -169,7 +169,7 @@ pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid
         rivers_in[below] += 1;
     }
 
-    let point = |cell: usize, flow_from: usize| RiverPoint {
+    let point = |cell: usize, flow_from: usize| ReachPoint {
         direction: direction(&places[cell]).as_vec3().to_array(),
         bed_elevation_m: bed_m[cell],
         flow_m3_per_s: flow_m3_per_s[flow_from] as f32,
@@ -207,7 +207,7 @@ pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid
             }
         })
         .collect();
-    Rivers { reaches }
+    Watercourses { reaches }
 }
 
 #[cfg(test)]
@@ -219,11 +219,11 @@ mod tests {
 
     const RADIUS_M: u32 = 166_886;
 
-    fn point_direction(point: &RiverPoint) -> DVec3 {
+    fn point_direction(point: &ReachPoint) -> DVec3 {
         DVec3::from(point.direction.map(f64::from))
     }
 
-    fn rivers_of(seed: u32) -> Rivers {
+    fn rivers_of(seed: u32) -> Watercourses {
         let grid = CubeGrid::new(64);
         let climate = Climate::new(seed, &Orbit::EARTH, grid).unwrap();
         rivers(seed, RADIUS_M, &climate, grid)

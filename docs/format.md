@@ -45,7 +45,7 @@ cells.
 | Part | Bytes |
 |---|---|
 | name | text |
-| kind: 1 field, 2 ground, 3 orbit, 4 rivers, any other number a `SectionKind::Other` | `u8` |
+| kind: 1 field, 2 ground, 3 orbit, 4 watercourses, any other number a `SectionKind::Other` | `u8` |
 | where the section starts in the file | `u64` |
 | its length in the file | `u64` |
 | its length inflated | `u64` |
@@ -359,13 +359,14 @@ ring, an open one the mirrored points.
 | a direction of no length | `a curve's point with no direction` |
 | two points one after the other at one place, a closed curve's last and first among them | `a curve through one place twice running` |
 
-No section holds a `Curve` yet.
+No section holds a `Curve` itself yet. The watercourses' reaches run on the same curve.
 
-## The rivers
+## The watercourses
 
-One section named `rivers` (`rivers::SECTION_NAME`), kind 4, in one deflated piece. A file may
-have none. Where the planet's rivers run, as reaches: lines of points from upstream down, each
-reach flowing into at most one other, so the rivers are trees with their roots at the mouths.
+One section named `watercourses` (`watercourses::SECTION_NAME`), kind 4, in one deflated
+piece. A file may have none. Where the planet's water runs, river or creek, as reaches: lines
+of points from upstream down, each reach flowing into at most one other, so the watercourses
+are trees with their roots at the mouths.
 
 Its description:
 
@@ -388,23 +389,42 @@ Its bytes, inflated:
 - A reach that flows into none ends at a mouth, or wherever its water goes no further.
 - A reach ends at the very point the reach it flows into begins with, bit for bit. Several
   reaches may flow into one: a confluence is where a reach begins.
-- A bed is the river's own, and may lie under the ground's `solid_elevation_m` where the river
-  runs in a valley narrower than a cell.
+- A bed is the watercourse's own, and may lie under the ground's `solid_elevation_m` where
+  it runs in a valley narrower than a cell.
 - Points are as far apart as their writer chose. Nothing ties them to the ground's grid.
+- No width and no depth of water is stored. A reader works them out from the flow.
+
+**Between its points** a reach runs on the curve through them (Curves, above;
+`Watercourses::curves()`, `ReachCurves::place_at(reach, segment, share)`). Segment `n` of a
+reach runs from its point `n` to the next.
+
+| For a segment | Is |
+|---|---|
+| the point before a reach's first | the last but one point of the reach flowing into it whose last but one point has the greatest flow, the first such in the list; the mirrored point where no reach flows into it |
+| the point after a reach's last | the second point of the reach it flows into; the mirrored point where it flows into none |
+| the bed's elevation at a share | straight between the segment's two points by the share |
+| the flow at a share | straight likewise; on the last segment of a reach that flows into another, the segment's first point's all the way |
+
+- So the channel bringing the most water runs through a junction without a corner, and a
+  lesser one turns into it.
+- The bed is not on the curve, so it never rises between two points in order.
+- A reach's last point holds the flow of the reach it joins, which is not the reach's own
+  until that point.
 
 **Refused, by the writer and on reading:**
 
 | Refused | Error text |
 |---|---|
 | a reach of fewer than two points | `a reach of fewer than two points` |
-| a direction, bed or flow that is not a number, or a flow under 0 | `a river point that could not be` |
-| a bed higher than the point upstream of it in its reach | `a river's bed rises downstream` |
+| a direction, bed or flow that is not a number, a direction of no length, or a flow under 0 | `a reach point that could not be` |
+| two points of a reach one after the other with one direction | `a reach through one place twice running` |
+| a bed higher than the point upstream of it in its reach | `a watercourse's bed rises downstream` |
 | a reach flowing into a place past the list's end | `a reach flows into one there is not` |
 | a reach whose last point is not the first of the one it flows into | `a reach does not end where the one it flows into begins` |
 | reaches flowing into each other in a ring | `reaches that flow round in a ring` |
-| counts in the description that are not the section's | `rivers that are not what their description counts` |
-| bytes short of or past what the counts say | `rivers that are not as long as they say`, `rivers hold more than the reaches they count` |
-| a section named `rivers` of another kind | `a section named rivers that is no rivers` |
+| counts in the description that are not the section's | `watercourses that are not what their description counts` |
+| bytes short of or past what the counts say | `watercourses that are not as long as they say`, `watercourses hold more than the reaches they count` |
+| a section named `watercourses` of another kind | `a section named watercourses that is no watercourses` |
 
 ## The fields this crate names
 
@@ -540,7 +560,7 @@ re-exported at the crate root.
 | `material` | the lists |
 | `field` | the field section |
 | `orbit` | the orbit section and `Orbit` |
-| `rivers` | the rivers section and `Rivers` |
+| `watercourses` | the watercourses section, `Watercourses` and `ReachCurves` |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
 | `root_depth` | the `root_depth` field |
@@ -595,7 +615,7 @@ re-exported at the crate root.
 | `MAGIC`, `VERSION` | the file's first 8 bytes; 2 |
 | `read_version(impl Read)` | the version a file says |
 | `Header { name, seed, radius_m }` | what precedes the sections |
-| `SectionKind::{Field, Ground, Orbit, Rivers, Other(u8)}` | a section's kind |
+| `SectionKind::{Field, Ground, Orbit, Watercourses, Other(u8)}` | a section's kind |
 | `DirectoryEntry { name, kind, inflated_len, deflated_len }` | a section as listed |
 | `PlanetWriter::begin(to, &Header)` | starts a file |
 | `.write_field(&Field)` | writes a field held whole |
@@ -777,18 +797,21 @@ where each block lies. Every read is through `&self`.
 | `PlanetWriter::write_orbit(&Orbit)` | writes the section, refusing a second |
 | `PlanetReader::orbit()`, `Orbit::read_at(&impl ReadAt)` | the file's orbit, `None` where it has none |
 
-### `rivers`
+### `watercourses`
 
 | Item | Does |
 |---|---|
-| `SECTION_NAME` | `rivers` |
-| `RiverPoint { direction, bed_elevation_m, flow_m3_per_s }` | a place on a river |
+| `SECTION_NAME` | `watercourses` |
+| `ReachPoint { direction, bed_elevation_m, flow_m3_per_s }` | a point a reach runs through |
 | `Reach { points, downstream }` | a line of points from upstream down, and the place in the list of the reach it flows into |
-| `Rivers { reaches }` | every reach |
+| `Watercourses { reaches }` | every reach |
 | `.point_count()` | the points of every reach summed |
 | `.validate()` | refuses what the file refuses |
-| `PlanetWriter::write_rivers(&Rivers)` | writes the section |
-| `PlanetReader::rivers()` | the file's rivers, `None` where it has none |
+| `.curves()` | the `ReachCurves` of watercourses that `validate` takes |
+| `ReachCurves::segment_count(reach)` | a reach's stretches between points |
+| `ReachCurves::place_at(reach, segment, share)` | a `ReachPlace { direction: DVec3, bed_elevation_m, flow_m3_per_s }` in `f64`. Panics for a reach or segment there is not |
+| `PlanetWriter::write_watercourses(&Watercourses)` | writes the section |
+| `PlanetReader::watercourses()` | the file's watercourses, `None` where it has none |
 
 ### `climate`
 
@@ -864,7 +887,7 @@ climate the orbit and the ground give and the biome and root depth that climate 
 | `column(direction, seed, radius_m, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
-| `rivers(seed, radius_m, &Climate, ground_grid)` | the planet's `Rivers`, below |
+| `rivers(seed, radius_m, &Climate, ground_grid)` | the planet's `Watercourses`, below |
 | `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the rivers, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
@@ -1080,7 +1103,7 @@ to full depth.
 Measured 2026-12-15 on 32 threads with `test_planet`, seed 1, radius 166,886 m, Earth's orbit,
 default layout.
 
-| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes | `rivers`, bytes |
+| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes | `watercourses`, bytes |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 128 | 4,109,445 | 0.2 | 165,283 | 1,367,271 | 567,328 | 962,531 | 979,658 | 8,165 | 9,841 | 46,965 |
 | 1,024 | 45,424,550 | 1.8 | 8,113,192 | 26,522,593 | 8,421,951 | 962,531 | 979,658 | 110,697 | 138,960 | 148,382 |

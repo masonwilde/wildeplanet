@@ -200,7 +200,7 @@ pub fn write(
     let block_layout = layout.blocks;
     let mut writer = PlanetWriter::begin(to, &header)?;
     writer.write_orbit(orbit)?;
-    writer.write_rivers(&rivers(seed, radius_m, &climate, grid))?;
+    writer.write_watercourses(&rivers(seed, radius_m, &climate, grid))?;
     let mut ground = writer.begin_ground(layout)?;
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         for (direction, solid_m) in block_solid_elevations_m(block_layout, id, seed) {

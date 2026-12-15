@@ -24,7 +24,7 @@ The planet's ground is held whole (`PlanetGround`), so planets up to about 1,024
 - **Relief raised**: ×1, true scale, to ×20.
 - **Water**: on, the top of each column is drawn and cells under water are blue. Off, the solid
   ground is drawn.
-- **Rivers**: shown only where the planet has a `rivers` section. A line along every reach at
+- **Rivers**: shown only where the planet has a `watercourses` section. A line along every reach at
   its bed's height, drawn over the ground on the side facing the viewer, brighter the more it
   carries: the square root of its flow over the planet's greatest.
 - **Colour by**: `height`, then every layer the planet knows.

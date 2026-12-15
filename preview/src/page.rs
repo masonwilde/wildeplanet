@@ -104,8 +104,8 @@ mod tests {
     use flate2::read::ZlibDecoder;
     use wildeplanet_format::cube::CubeGrid;
     use wildeplanet_format::orbit::Orbit;
-    use wildeplanet_format::rivers::{Reach, RiverPoint, Rivers};
     use wildeplanet_format::test_planet;
+    use wildeplanet_format::watercourses::{Reach, ReachPoint, Watercourses};
 
     use super::*;
     use crate::globe::corner_count;
@@ -119,12 +119,12 @@ mod tests {
     fn globe_and_page(name: &str) -> (Globe, String) {
         let ground =
             test_planet::planet(name, 1, 166_886, CubeGrid::new(8), &Orbit::EARTH).unwrap();
-        let point = |x: f32, bed_elevation_m: f32| RiverPoint {
+        let point = |x: f32, bed_elevation_m: f32| ReachPoint {
             direction: [x, 0.0, 1.0],
             bed_elevation_m,
             flow_m3_per_s: 2.0,
         };
-        let rivers = Rivers {
+        let rivers = Watercourses {
             reaches: vec![Reach {
                 points: vec![point(0.2, 90.0), point(0.1, 40.0), point(0.0, 0.0)],
                 downstream: None,

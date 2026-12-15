@@ -19,8 +19,8 @@ use wildeplanet_format::field::Field;
 use wildeplanet_format::ground::GroundReader;
 use wildeplanet_format::planet::PlanetReader;
 use wildeplanet_format::planet_ground::PlanetGround;
-use wildeplanet_format::rivers::{RiverPoint, Rivers};
 use wildeplanet_format::root_depth;
+use wildeplanet_format::watercourses::{ReachPoint, Watercourses};
 
 /// How many degrees of latitude a printed belt covers.
 const BELT_DEGREES: f64 = 15.0;
@@ -163,8 +163,8 @@ fn print_vegetation(biome_field: &Field, root_depth_field: Option<&Field>) {
 
 /// Prints how many rivers there are, how long, how much the greatest carries and, where the
 /// ground is held, how far under it their beds are cut.
-fn print_rivers(rivers: &Rivers, radius_m: f64, ground: Option<&PlanetGround>) {
-    let direction = |point: &RiverPoint| DVec3::from(point.direction.map(f64::from));
+fn print_rivers(rivers: &Watercourses, radius_m: f64, ground: Option<&PlanetGround>) {
+    let direction = |point: &ReachPoint| DVec3::from(point.direction.map(f64::from));
     let (mut length_m, mut greatest_flow, mut deepest_cut_m) = (0.0, 0f32, 0f32);
     let mut cut_m = Mean::default();
     for reach in &rivers.reaches {
@@ -236,7 +236,7 @@ fn main() -> io::Result<()> {
         print_ground(ground);
     }
     let radius_m = f64::from(planet.header.radius_m);
-    match planet.rivers()? {
+    match planet.watercourses()? {
         Some(rivers) => print_rivers(&rivers, radius_m, ground.as_ref()),
         None => println!("no rivers"),
     }
