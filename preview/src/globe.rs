@@ -5,7 +5,7 @@ use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::field::Field;
 use wildeplanet_format::planet_ground::PlanetGround;
-use wildeplanet_format::watercourses::{ReachPoint, Watercourses};
+use wildeplanet_format::watercourses::Watercourses;
 
 use crate::layer::Layer;
 
@@ -23,29 +23,41 @@ pub struct Globe {
     /// One for a cell whose column has water on top and nought for any other, in grid order.
     pub is_under_water: Vec<u8>,
     pub layers: Vec<Layer>,
-    /// The planet's rivers as lines to draw: [`RIVER_LINE_END_NUMBERS`] numbers for each end
-    /// of each line, a line for every two points that follow one another along a reach.
-    pub river_line_ends: Vec<f32>,
+    /// The planet's watercourses as lines to draw: [`WATERCOURSE_LINE_END_NUMBERS`] numbers
+    /// for each end of each line, [`LINES_PER_SEGMENT`] lines along the curve between every
+    /// two points that follow one another along a reach.
+    pub watercourse_line_ends: Vec<f32>,
 }
 
-/// The numbers a river line's end takes: its direction, its bed's height in metres and its flow
-/// in cubic metres a second.
-pub const RIVER_LINE_END_NUMBERS: usize = 5;
+/// The numbers a watercourse line's end takes: its direction, its bed's height in metres and
+/// its flow in cubic metres a second.
+pub const WATERCOURSE_LINE_END_NUMBERS: usize = 5;
+
+/// How many straight lines a reach's curve between two points is drawn as.
+pub const LINES_PER_SEGMENT: u32 = 4;
 
 impl Globe {
-    /// The globe with the planet's rivers drawn on it.
-    pub fn with_rivers(mut self, rivers: &Watercourses) -> Globe {
-        let end = |point: &ReachPoint| {
-            let [x, y, z] = point.direction;
-            [x, y, z, point.bed_elevation_m, point.flow_m3_per_s]
-        };
-        self.river_line_ends = rivers
-            .reaches
-            .iter()
-            .flat_map(|reach| reach.points.windows(2))
-            .flat_map(|line| [end(&line[0]), end(&line[1])])
-            .flatten()
-            .collect();
+    /// The globe with the planet's watercourses drawn on it, which must be ones
+    /// `Watercourses::validate` takes.
+    pub fn with_watercourses(mut self, watercourses: &Watercourses) -> Globe {
+        let curves = watercourses.curves();
+        let mut ends = Vec::new();
+        for reach in 0..watercourses.reaches.len() {
+            for segment in 0..curves.segment_count(reach) {
+                for line in 0..LINES_PER_SEGMENT {
+                    for end in [line, line + 1] {
+                        let share = f64::from(end) / f64::from(LINES_PER_SEGMENT);
+                        let place = curves.place_at(reach, segment, share);
+                        let [x, y, z] = place.direction.to_array();
+                        ends.extend(
+                            [x, y, z, place.bed_elevation_m, place.flow_m3_per_s]
+                                .map(|number| number as f32),
+                        );
+                    }
+                }
+            }
+        }
+        self.watercourse_line_ends = ends;
         self
     }
 
@@ -75,7 +87,7 @@ impl Globe {
                 .map(|column| u8::from(column.water_strata_count() > 0))
                 .collect(),
             layers,
-            river_line_ends: Vec::new(),
+            watercourse_line_ends: Vec::new(),
         }
     }
 }

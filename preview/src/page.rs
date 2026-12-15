@@ -3,7 +3,7 @@
 //! The page holds a list of what it was given, as JSON, and the numbers themselves, deflated
 //! and written as base64: the solid ground's corner heights and then the surface's, each an
 //! `i16` in little-endian order, a byte a cell saying where water lies, a byte a cell for
-//! every layer in the list's order, and the river lines' ends, each five `f32`.
+//! every layer in the list's order, and the watercourse lines' ends, each five `f32`.
 
 use std::io::{self, Write};
 
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use wildeplanet_format::cube::Face;
 use wildeplanet_format::planet::Header;
 
-use crate::globe::{Globe, RIVER_LINE_END_NUMBERS};
+use crate::globe::{Globe, WATERCOURSE_LINE_END_NUMBERS};
 use crate::layer::{Layer, Scale};
 
 const TEMPLATE: &str = include_str!("globe_page.html");
@@ -60,7 +60,8 @@ fn list(header: &Header, globe: &Globe) -> Value {
         "cells_per_side": globe.grid.cells_per_side(),
         "faces": faces,
         "layers": globe.layers.iter().map(layer_entry).collect::<Vec<_>>(),
-        "river_line_end_count": globe.river_line_ends.len() / RIVER_LINE_END_NUMBERS,
+        "watercourse_line_end_count":
+            globe.watercourse_line_ends.len() / WATERCOURSE_LINE_END_NUMBERS,
     })
 }
 
@@ -78,7 +79,7 @@ fn numbers(globe: &Globe) -> Vec<u8> {
     }
     numbers.extend(
         globe
-            .river_line_ends
+            .watercourse_line_ends
             .iter()
             .flat_map(|number| number.to_le_bytes()),
     );
@@ -108,7 +109,7 @@ mod tests {
     use wildeplanet_format::watercourses::{Reach, ReachPoint, Watercourses};
 
     use super::*;
-    use crate::globe::corner_count;
+    use crate::globe::{LINES_PER_SEGMENT, corner_count};
 
     fn between<'a>(page: &'a str, opening: &str) -> &'a str {
         let start = page.find(opening).expect("the page has the element") + opening.len();
@@ -130,7 +131,7 @@ mod tests {
                 downstream: None,
             }],
         };
-        let globe = Globe::new(&ground, &[], 8).with_rivers(&rivers);
+        let globe = Globe::new(&ground, &[], 8).with_watercourses(&rivers);
         let page = page(&ground.header, &globe).unwrap();
         (globe, page)
     }
@@ -169,9 +170,9 @@ mod tests {
             .unwrap();
         let heights_len = 2 * size_of::<i16>() * corner_count(globe.grid);
         let cells = globe.grid.sample_count();
-        let two_lines_of_two_ends = 4;
-        assert_eq!(list["river_line_end_count"], two_lines_of_two_ends);
-        let rivers_len = two_lines_of_two_ends * RIVER_LINE_END_NUMBERS * size_of::<f32>();
+        let ends_of_two_segments = 2 * LINES_PER_SEGMENT as usize * 2;
+        assert_eq!(list["watercourse_line_end_count"], ends_of_two_segments);
+        let rivers_len = ends_of_two_segments * WATERCOURSE_LINE_END_NUMBERS * size_of::<f32>();
         let layers_end = heights_len + cells * (1 + globe.layers.len());
         assert_eq!(inflated.len(), layers_end + rivers_len);
         let first_bed_m = &inflated[layers_end + 3 * size_of::<f32>()..][..size_of::<f32>()];

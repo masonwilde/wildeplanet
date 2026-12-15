@@ -83,7 +83,7 @@
     <input id="raise" type="range" min="1" max="20" step="1" value="1">
   </label>
   <label class="box"><input id="water" type="checkbox" checked> Water</label>
-  <label class="box" id="rivers-label"><input id="rivers" type="checkbox" checked> Rivers</label>
+  <label class="box" id="watercourses-label"><input id="watercourses" type="checkbox" checked> Watercourses</label>
   <div id="legend"></div>
   <p id="help">Drag to spin. Scroll to zoom.</p>
   <p id="problem" hidden></p>
@@ -476,7 +476,7 @@ async function main() {
   gl.enable(gl.DEPTH_TEST);
 
   // The rivers: a line for every two ends, each end its direction, its bed's height and its flow.
-  const riverEndCount = list.river_line_end_count;
+  const riverEndCount = list.watercourse_line_end_count;
   const riversStart = layersStart + list.layers.length * cellCount;
   const riverEnds = new Float32Array(
     numbers.slice(riversStart, riversStart + riverEndCount * RIVER_END_BYTES).buffer);
@@ -585,8 +585,8 @@ async function main() {
   };
   raise.addEventListener('input', sayRaise);
 
-  const riversBox = document.getElementById('rivers');
-  document.getElementById('rivers-label').hidden = riverEndCount === 0;
+  const riversBox = document.getElementById('watercourses');
+  document.getElementById('watercourses-label').hidden = riverEndCount === 0;
   riversBox.addEventListener('change', () => {
     view.areRiversShown = riversBox.checked;
     askDraw();
@@ -627,13 +627,17 @@ async function main() {
   }, { passive: false });
   addEventListener('resize', askDraw);
 
-  // A page opened with `#layer=biome&raise=5&water=0` starts so.
+  // A page opened with `#layer=biome&raise=5&water=0&yaw=1.2&pitch=0.3&gap=0.05` starts so.
   const asked = new URLSearchParams(location.hash.slice(1));
+  for (const name of ['yaw', 'pitch', 'gap']) {
+    const number = Number(asked.get(name));
+    if (asked.has(name) && Number.isFinite(number)) view[name] = number;
+  }
   const askedLayer = layers.findIndex(layer => layer.name === asked.get('layer'));
   if (askedLayer >= 0) chooser.value = String(askedLayer);
   if (asked.has('raise')) raise.value = asked.get('raise');
   if (asked.get('water') === '0') waterBox.checked = false;
-  if (asked.get('rivers') === '0') riversBox.checked = false;
+  if (asked.get('watercourses') === '0') riversBox.checked = false;
   view.areRiversShown = riversBox.checked;
   view.isWaterShown = waterBox.checked;
   sayRaise();
