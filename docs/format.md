@@ -45,7 +45,7 @@ cells.
 | Part | Bytes |
 |---|---|
 | name | text |
-| kind: 1 field, 2 ground, 3 orbit, 4 watercourses, any other number a `SectionKind::Other` | `u8` |
+| kind: 1 field, 2 ground, 3 orbit, 4 water, any other number a `SectionKind::Other` | `u8` |
 | where the section starts in the file | `u64` |
 | its length in the file | `u64` |
 | its length inflated | `u64` |
@@ -361,9 +361,9 @@ ring, an open one the mirrored points.
 
 No section holds a `Curve` itself yet. The watercourses' reaches run on the same curve.
 
-## The watercourses
+## The water
 
-One section named `watercourses` (`watercourses::SECTION_NAME`), kind 4. A file may have
+One section named `water` (`water::SECTION_NAME`), kind 4. A file may have
 none. Where the planet's water runs, river or creek, as reaches: lines of points from upstream
 down, each reach flowing into at most one other, so the watercourses are trees with their
 roots at the mouths.
@@ -422,7 +422,7 @@ says, in grid order. The grid is the section's own and the writer's choice
 - No width and no depth of water is stored. A reader works them out from the flow.
 
 **Between its points** a reach runs on the curve through them (Curves, above;
-`Watercourses::curves()`, `ReachCurve::place_at(segment, share)`). Segment `n` of a reach
+`Water::curves()`, `ReachCurve::place_at(segment, share)`). Segment `n` of a reach
 runs from its point `n` to the next.
 
 | For a segment | Is |
@@ -449,16 +449,16 @@ runs from its point `n` to the next.
 | a reach flowing into a place past the list's end | `a reach flows into one there is not` |
 | a reach whose last point is not the first of the one it flows into | `a reach does not end where the one it flows into begins` |
 | reaches flowing into each other in a ring | `reaches that flow round in a ring` |
-| counts in the description that are not the section's | `watercourses that are not what their description counts` |
-| a section named `watercourses` of another kind | `a section named watercourses that is no watercourses` |
-| an index of no tiles or of more than 1,024 a face side | `a watercourses index of no tiles or too many` |
+| counts in the description that are not the section's | `water that is not what its description counts` |
+| a section named `water` of another kind | `a section named water that is no water` |
+| an index of no tiles or of more than 1,024 a face side | `a water index of no tiles or too many` |
 | first reach numbers that do not begin at 0 and rise, or pieces of reaches where there are no reaches | `pieces of reaches that do not follow one another` |
 | a piece that holds another count of reaches than the first reach numbers say | `a piece that does not hold the reaches it is said to` |
 | a reach saying more points than its piece has bytes for | `a reach of more points than its piece holds` |
-| index bytes that are not a start a tile and one more, rising to the count of the numbers after | `a watercourses index that is not one` |
-| an index naming a reach past the last | `a watercourses index naming a reach there is not` |
+| index bytes that are not a start a tile and one more, rising to the count of the numbers after | `a water index that is not one` |
+| an index naming a reach past the last | `a water index naming a reach there is not` |
 | on reading the whole: a reach stored as following another than the one bringing it the most water | `a reach said to follow another than brings it the most water` |
-| `WatercoursesReader::reaches` or `curves` asked for a number past the last | `a reach there is not` |
+| `WaterReader::reaches` or `curves` asked for a number past the last | `a reach there is not` |
 
 A reach read by place is checked alone: its points, its bed, and that it is the bytes its
 piece says. What ties reaches together (that a reach ends where the next begins, no rings, the
@@ -598,7 +598,7 @@ re-exported at the crate root.
 | `material` | the lists |
 | `field` | the field section |
 | `orbit` | the orbit section and `Orbit` |
-| `watercourses` | the watercourses section, `Watercourses` and `ReachCurves` |
+| `water` | the water section, `Water`, `ReachCurves` and `WaterReader` |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
 | `root_depth` | the `root_depth` field |
@@ -653,7 +653,7 @@ re-exported at the crate root.
 | `MAGIC`, `VERSION` | the file's first 8 bytes; 2 |
 | `read_version(impl Read)` | the version a file says |
 | `Header { name, seed, radius_m }` | what precedes the sections |
-| `SectionKind::{Field, Ground, Orbit, Watercourses, Other(u8)}` | a section's kind |
+| `SectionKind::{Field, Ground, Orbit, Water, Other(u8)}` | a section's kind |
 | `DirectoryEntry { name, kind, inflated_len, deflated_len }` | a section as listed |
 | `PlanetWriter::begin(to, &Header)` | starts a file |
 | `.write_field(&Field)` | writes a field held whole |
@@ -835,30 +835,30 @@ where each block lies. Every read is through `&self`.
 | `PlanetWriter::write_orbit(&Orbit)` | writes the section, refusing a second |
 | `PlanetReader::orbit()`, `Orbit::read_at(&impl ReadAt)` | the file's orbit, `None` where it has none |
 
-### `watercourses`
+### `water`
 
 | Item | Does |
 |---|---|
-| `SECTION_NAME` | `watercourses` |
+| `SECTION_NAME` | `water` |
 | `ReachPoint { direction, bed_elevation_m, flow_m3_per_s }` | a point a reach runs through |
 | `Reach { points, downstream }` | a line of points from upstream down, and the place in the list of the reach it flows into |
-| `Watercourses { reaches }` | every reach |
+| `Water { reaches }` | every reach |
 | `.point_count()` | the points of every reach summed |
 | `.validate()` | refuses what the file refuses |
-| `.curves()` | the `ReachCurves` of watercourses that `validate` takes |
+| `.curves()` | the `ReachCurves` of water that `validate` takes |
 | `ReachCurves::curve(reach)` | one reach's `ReachCurve`. Panics for a reach there is not |
 | `ReachCurves::segment_count(reach)` | a reach's stretches between points |
 | `ReachCurves::place_at(reach, segment, share)` | `curve(reach).place_at(segment, share)` |
 | `ReachCurve::points()`, `.segment_count()` | the reach's points; its stretches between points |
 | `ReachCurve::place_at(segment, share)` | a `ReachPlace { direction: DVec3, bed_elevation_m, flow_m3_per_s }` in `f64`. Panics for a segment there is not |
 | `DEFAULT_INDEX_CELLS_PER_SIDE`, `MAX_INDEX_CELLS_PER_SIDE` | 128; 1,024 |
-| `PlanetWriter::write_watercourses(&Watercourses, index_grid)` | writes the section with its index on that `CubeGrid` |
-| `PlanetReader::watercourses()` | the file's watercourses whole, `None` where it has none |
-| `WatercoursesReader::open(impl ReadAt)` | reads the index and no reach, `None` where the file has no watercourses. Holds 4 bytes a tile and 4 a listing |
+| `PlanetWriter::write_water(&Water, index_grid)` | writes the section with its index on that `CubeGrid` |
+| `PlanetReader::water()` | the file's water whole, `None` where it has none |
+| `WaterReader::open(impl ReadAt)` | reads the index and no reach, `None` where the file has no water section. Holds 4 bytes a tile and 4 a listing |
 | `.reach_count()`, `.index_grid()` | how many reaches; the index's `CubeGrid` |
 | `.reaches_near(face, row, column)` | the numbers of the reaches in or beside a tile of the index, rising. Panics for a tile off its face |
 | `.reaches(&[u32])` | those `Reach`es in the order asked, inflating each piece once |
-| `.curves(&[u32])` | their `ReachCurve`s, equal to `Watercourses::curves()`'s, reading also the reach each flows into and the one it follows |
+| `.curves(&[u32])` | their `ReachCurve`s, equal to `Water::curves()`'s, reading also the reach each flows into and the one it follows |
 
 ### `climate`
 
@@ -934,7 +934,7 @@ climate the orbit and the ground give and the biome and root depth that climate 
 | `column(direction, seed, radius_m, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
-| `rivers(seed, radius_m, &Climate, ground_grid)` | the planet's `Watercourses`, below |
+| `rivers(seed, radius_m, &Climate, ground_grid)` | the planet's `Water`, below |
 | `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the rivers, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
@@ -1117,7 +1117,7 @@ land's share by top rock and by the form at its top, the depth of its soil and l
 and how much of that is rusted or richest in carbon, the plate's sharper bend, the deepest rock's strain, and the columns'
 share by the deepest rock's event. It holds the whole ground.
 
-**`watercourses_summary <planet.wp>`** prints what reading a planet's watercourses by place
+**`water_summary <planet.wp>`** prints what reading a planet's watercourses by place
 costs: the section's bytes, the time to open its index, how many tiles list a reach and how
 many listings there are, the time to read the curves near the busiest tile, and the time to
 read the whole.
@@ -1155,7 +1155,7 @@ to full depth.
 Measured 2026-12-15 on 32 threads with `test_planet`, seed 1, radius 166,886 m, Earth's orbit,
 default layout.
 
-| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes | `watercourses`, bytes |
+| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes | `water`, bytes |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 128 | 4,109,445 | 0.2 | 165,283 | 1,367,271 | 567,328 | 962,531 | 979,658 | 8,165 | 9,841 | 46,965 |
 | 1,024 | 45,424,550 | 1.8 | 8,113,192 | 26,522,593 | 8,421,951 | 962,531 | 979,658 | 110,697 | 138,960 | 148,382 |
@@ -1163,12 +1163,14 @@ default layout.
 
 - Since `air` and `gas` joined the names a file lists, every file is 8 bytes longer than the
   table says (measured at 128 a face: 4,109,450 bytes under a name 3 letters shorter).
+- The section was named `watercourses` when these were measured. Named `water`, each file
+  is 8 bytes shorter (worked out, not measured again).
 - Since the watercourses are in pieces with an index (measured 2026-12-15), the section is
   72,952 bytes at 128 a face and 171,573 at 1,024 and 8,192, and the files 4,135,474,
   45,447,789 and 723,088,233 bytes. At 1,024 the section inflates to 628,808 bytes (worked
   out and matching: 182,428 of reaches in 3 pieces, 393,220 of the index's starts for 98,304
   tiles, 53,160 of its 13,290 listings). 10,159 tiles list a reach, the busiest 9.
-- Read with `watercourses_summary` at 1,024 a face (measured, one run each): the index
+- Read with `water_summary` at 1,024 a face (measured, one run each): the index
   opened in 0.8 ms, the curves of the busiest tile's 9 reaches read in 0.3 ms, the whole
   read in 0.6 ms. The test planet's reaches fill 3 pieces, so reading by place saves little
   on it. At 8,192 the index opens in 6.8 ms, the file's directory being longer.

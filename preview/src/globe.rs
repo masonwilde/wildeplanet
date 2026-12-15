@@ -5,7 +5,7 @@ use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::field::Field;
 use wildeplanet_format::planet_ground::PlanetGround;
-use wildeplanet_format::watercourses::Watercourses;
+use wildeplanet_format::water::Water;
 
 use crate::layer::Layer;
 
@@ -23,7 +23,7 @@ pub struct Globe {
     /// One for a cell whose column has water on top and nought for any other, in grid order.
     pub is_under_water: Vec<u8>,
     pub layers: Vec<Layer>,
-    /// The planet's watercourses as lines to draw: [`WATERCOURSE_LINE_END_NUMBERS`] numbers
+    /// The planet's water as lines to draw: [`WATERCOURSE_LINE_END_NUMBERS`] numbers
     /// for each end of each line, [`LINES_PER_SEGMENT`] lines along the curve between every
     /// two points that follow one another along a reach.
     pub watercourse_line_ends: Vec<f32>,
@@ -37,12 +37,12 @@ pub const WATERCOURSE_LINE_END_NUMBERS: usize = 5;
 pub const LINES_PER_SEGMENT: u32 = 4;
 
 impl Globe {
-    /// The globe with the planet's watercourses drawn on it, which must be ones
-    /// `Watercourses::validate` takes.
-    pub fn with_watercourses(mut self, watercourses: &Watercourses) -> Globe {
-        let curves = watercourses.curves();
+    /// The globe with the planet's water drawn on it, which must be water
+    /// `Water::validate` takes.
+    pub fn with_water(mut self, water: &Water) -> Globe {
+        let curves = water.curves();
         let mut ends = Vec::new();
-        for reach in 0..watercourses.reaches.len() {
+        for reach in 0..water.reaches.len() {
             for segment in 0..curves.segment_count(reach) {
                 for line in 0..LINES_PER_SEGMENT {
                     for end in [line, line + 1] {

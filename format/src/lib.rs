@@ -22,4 +22,4 @@ pub mod planet_ground;
 pub mod read_at;
 pub mod root_depth;
 pub mod test_planet;
-pub mod watercourses;
+pub mod water;

@@ -17,7 +17,7 @@ use wildeplanet_format::field::Field;
 use wildeplanet_format::planet::{PlanetReader, SectionKind};
 use wildeplanet_format::planet_ground::PlanetGround;
 
-use wildeplanet_format::watercourses::Watercourses;
+use wildeplanet_format::water::Water;
 
 use crate::globe::Globe;
 
@@ -34,8 +34,8 @@ struct Args {
     cells: u32,
 }
 
-/// Every field a planet file holds, and its watercourses, none of them for a file with none.
-fn fields_and_watercourses(path: &PathBuf) -> io::Result<(Vec<Field>, Watercourses)> {
+/// Every field a planet file holds, and its water, none of them for a file with none.
+fn fields_and_water(path: &PathBuf) -> io::Result<(Vec<Field>, Water)> {
     let mut planet = PlanetReader::open(BufReader::new(fs::File::open(path)?))?;
     let names: Vec<String> = planet
         .entries()
@@ -47,7 +47,7 @@ fn fields_and_watercourses(path: &PathBuf) -> io::Result<(Vec<Field>, Watercours
     for name in names {
         fields.extend(planet.read_field(&name)?);
     }
-    Ok((fields, planet.watercourses()?.unwrap_or_default()))
+    Ok((fields, planet.water()?.unwrap_or_default()))
 }
 
 fn main() -> io::Result<()> {
@@ -56,8 +56,8 @@ fn main() -> io::Result<()> {
         .out
         .unwrap_or_else(|| args.planet.with_extension("html"));
     let ground = PlanetGround::read(BufReader::new(fs::File::open(&args.planet)?))?;
-    let (fields, watercourses) = fields_and_watercourses(&args.planet)?;
-    let globe = Globe::new(&ground, &fields, args.cells).with_watercourses(&watercourses);
+    let (fields, water) = fields_and_water(&args.planet)?;
+    let globe = Globe::new(&ground, &fields, args.cells).with_water(&water);
     let page = page::page(&ground.header, &globe)?;
     fs::write(&out, &page)?;
     println!(

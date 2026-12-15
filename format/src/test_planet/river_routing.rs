@@ -19,7 +19,7 @@ use super::solid_elevation_m;
 use crate::cube::{CubeGrid, Face};
 use crate::deflate::{map_in_parallel, thread_count};
 use crate::planet_ground::is_under_sea;
-use crate::watercourses::{Reach, ReachPoint, Watercourses};
+use crate::water::{Reach, ReachPoint, Water};
 
 /// The widest grid the water is routed on, in cells a face side. The rivers of a ground wider
 /// than this are the same whatever its width.
@@ -115,7 +115,7 @@ fn drainage(grid: CubeGrid, places: &[(Face, u32, u32)], heights_m: &[i16]) -> D
 
 /// The rivers of the test planet of a seed and a radius under a climate, for a ground on this
 /// grid. Where the planet has no sea it has no rivers.
-pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid) -> Watercourses {
+pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid) -> Water {
     let grid = CubeGrid::new(ground_grid.cells_per_side().min(ROUTING_CELLS_PER_SIDE));
     let places = cell_places(grid);
     let direction =
@@ -207,7 +207,7 @@ pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid
             }
         })
         .collect();
-    Watercourses { reaches }
+    Water { reaches }
 }
 
 #[cfg(test)]
@@ -223,7 +223,7 @@ mod tests {
         DVec3::from(point.direction.map(f64::from))
     }
 
-    fn rivers_of(seed: u32) -> Watercourses {
+    fn rivers_of(seed: u32) -> Water {
         let grid = CubeGrid::new(64);
         let climate = Climate::new(seed, &Orbit::EARTH, grid).unwrap();
         rivers(seed, RADIUS_M, &climate, grid)

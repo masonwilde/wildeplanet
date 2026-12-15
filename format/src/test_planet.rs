@@ -36,7 +36,7 @@ use crate::orbit::Orbit;
 use crate::planet::{Header, PlanetWriter};
 use crate::planet_ground::{PlanetGround, cover_with_sea, is_under_sea};
 use crate::root_depth;
-use crate::watercourses::DEFAULT_INDEX_CELLS_PER_SIDE;
+use crate::water::DEFAULT_INDEX_CELLS_PER_SIDE;
 
 /// The traits the test planet's strata record.
 const RECORDED_TRAITS: RecordedTraits = RecordedTraits {
@@ -202,7 +202,7 @@ pub fn write(
     let mut writer = PlanetWriter::begin(to, &header)?;
     writer.write_orbit(orbit)?;
     let index_cells_per_side = DEFAULT_INDEX_CELLS_PER_SIDE.min(grid.cells_per_side());
-    writer.write_watercourses(
+    writer.write_water(
         &rivers(seed, radius_m, &climate, grid),
         CubeGrid::new(index_cells_per_side),
     )?;

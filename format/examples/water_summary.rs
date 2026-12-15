@@ -1,4 +1,4 @@
-//! Prints what reading a planet's watercourses by place costs, for reading by eye: how large
+//! Prints what reading a planet's water by place costs, for reading by eye: how large
 //! the section is, how long its index takes to open, how many reaches the tiles list, and how
 //! long the curves near the busiest tile and the whole section take to read.
 
@@ -10,9 +10,9 @@ use std::time::Instant;
 use clap::Parser;
 use wildeplanet_format::cube::Face;
 use wildeplanet_format::planet::PlanetReader;
-use wildeplanet_format::watercourses::{SECTION_NAME, WatercoursesReader};
+use wildeplanet_format::water::{SECTION_NAME, WaterReader};
 
-/// Prints what reading a planet's watercourses by place costs.
+/// Prints what reading a planet's water by place costs.
 #[derive(Parser)]
 struct Args {
     /// The planet file to read.
@@ -23,7 +23,7 @@ fn main() -> io::Result<()> {
     let path = Args::parse().planet;
     let mut planet = PlanetReader::open(BufReader::new(File::open(&path)?))?;
     let Some(entry) = planet.entry(SECTION_NAME) else {
-        println!("no watercourses");
+        println!("no water");
         return Ok(());
     };
     println!(
@@ -32,7 +32,7 @@ fn main() -> io::Result<()> {
     );
 
     let started = Instant::now();
-    let reader = WatercoursesReader::open(File::open(&path)?)?.expect("the section is there");
+    let reader = WaterReader::open(File::open(&path)?)?.expect("the section is there");
     let opened_in = started.elapsed();
     let grid = reader.index_grid();
     let side = grid.cells_per_side();
@@ -46,7 +46,11 @@ fn main() -> io::Result<()> {
         tiles_with_reaches += usize::from(near > 0);
         listed += near;
         let (busiest_face, busiest_row, busiest_column) = busiest;
-        if near > reader.reaches_near(busiest_face, busiest_row, busiest_column).len() {
+        if near
+            > reader
+                .reaches_near(busiest_face, busiest_row, busiest_column)
+                .len()
+        {
             busiest = (face, row, column);
         }
     }
@@ -68,7 +72,7 @@ fn main() -> io::Result<()> {
     );
 
     let started = Instant::now();
-    let whole = planet.watercourses()?.expect("the section is there");
+    let whole = planet.water()?.expect("the section is there");
     println!(
         "whole: {} reaches of {} points read in {:.1?}",
         whole.reaches.len(),

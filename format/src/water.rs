@@ -8,8 +8,8 @@
 //! point. Along a reach the bed never rises. Between its points a reach runs on the curve
 //! through them ([`crate::curve`]), which a [`ReachCurve`] works out.
 //!
-//! The section is read whole ([`PlanetReader::watercourses`]) or by place
-//! ([`WatercoursesReader`]): its reaches lie in pieces deflated apart, and an index over a grid
+//! The section is read whole ([`PlanetReader::water`]) or by place
+//! ([`WaterReader`]): its reaches lie in pieces deflated apart, and an index over a grid
 //! of tiles of the section's own says which reaches run in or beside each tile.
 
 use std::borrow::Cow;
@@ -26,8 +26,8 @@ use crate::pieces::{DeflatedPiece, PieceLocation, description_len_with_pieces};
 use crate::planet::{PlanetReader, PlanetWriter, SectionKind};
 use crate::read_at::{PositionedReader, ReadAt};
 
-/// What the watercourses' section is named.
-pub const SECTION_NAME: &str = "watercourses";
+/// What the water's section is named.
+pub const SECTION_NAME: &str = "water";
 
 /// The tiles a face side of the index a writer is given unless it has reason for another.
 pub const DEFAULT_INDEX_CELLS_PER_SIDE: u32 = 128;
@@ -89,7 +89,7 @@ impl ReachPoint {
 pub struct Reach {
     /// From upstream to downstream.
     pub points: Vec<ReachPoint>,
-    /// Where in [`Watercourses::reaches`] the reach this one flows into stands, none for one
+    /// Where in [`Water::reaches`] the reach this one flows into stands, none for one
     /// that ends at the sea or in a sink.
     pub downstream: Option<u32>,
 }
@@ -132,11 +132,11 @@ impl Reach {
 
 /// Every watercourse of a planet.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Watercourses {
+pub struct Water {
     pub reaches: Vec<Reach>,
 }
 
-impl Watercourses {
+impl Water {
     pub fn point_count(&self) -> usize {
         self.reaches.iter().map(|reach| reach.points.len()).sum()
     }
@@ -207,11 +207,11 @@ impl Watercourses {
         greatest_inflows
     }
 
-    /// The curves the reaches run on. The watercourses must be ones [`Watercourses::validate`]
+    /// The curves the reaches run on. The water must be water [`Water::validate`]
     /// takes.
     pub fn curves(&self) -> ReachCurves<'_> {
         ReachCurves {
-            watercourses: self,
+            water: self,
             greatest_inflows: self.greatest_inflows(),
         }
     }
@@ -309,7 +309,7 @@ impl<'a> ReachCurve<'a> {
 
 /// The curves every reach of a planet runs on.
 pub struct ReachCurves<'a> {
-    watercourses: &'a Watercourses,
+    water: &'a Water,
     greatest_inflows: Vec<Option<u32>>,
 }
 
@@ -320,7 +320,7 @@ impl<'a> ReachCurves<'a> {
     ///
     /// For a reach there is not.
     pub fn curve(&self, reach: usize) -> ReachCurve<'a> {
-        let reaches = &self.watercourses.reaches;
+        let reaches = &self.water.reaches;
         let followed = self.greatest_inflows[reach].map(|inflow| {
             let points = &reaches[inflow as usize].points;
             &points[points.len() - 2]
@@ -333,7 +333,7 @@ impl<'a> ReachCurves<'a> {
 
     /// How many stretches between two points a reach has.
     pub fn segment_count(&self, reach: usize) -> usize {
-        self.watercourses.reaches[reach].points.len() - 1
+        self.water.reaches[reach].points.len() - 1
     }
 
     /// The place a share of the way along a reach's segment ([`ReachCurve::place_at`]).
@@ -425,15 +425,15 @@ struct ReachIndex {
 }
 
 impl ReachIndex {
-    /// The index of these watercourses on a grid: a reach is listed in every tile its curve
+    /// The index of this water on a grid: a reach is listed in every tile its curve
     /// is found in and the tiles round those, so in every tile it crosses.
-    fn new(watercourses: &Watercourses, grid: CubeGrid) -> ReachIndex {
+    fn new(water: &Water, grid: CubeGrid) -> ReachIndex {
         let tile_width = FRAC_PI_2 / f64::from(grid.cells_per_side()) * NARROWEST_TILE_SHARE;
         let apart = tile_width / PLACES_PER_TILE_WIDTH;
-        let curves = watercourses.curves();
+        let curves = water.curves();
         let mut listed: Vec<(u32, u32)> = Vec::new();
         let mut tiles_of_reach: Vec<u32> = Vec::new();
-        for number in 0..watercourses.reaches.len() {
+        for number in 0..water.reaches.len() {
             let curve = curves.curve(number);
             for segment in 0..curve.segment_count() {
                 let points = curve.points();
@@ -488,7 +488,7 @@ impl ReachIndex {
     /// and one more, starts that do not rise to the count of what follows, and a reach there
     /// is not.
     fn decode(bytes: &[u8], grid: CubeGrid, reach_count: u32) -> io::Result<ReachIndex> {
-        let not_an_index = || malformed("a watercourses index that is not one");
+        let not_an_index = || malformed("a water index that is not one");
         let start_count = grid.sample_count() + 1;
         let numbers: Vec<u32> = bytes
             .chunks_exact(size_of::<u32>())
@@ -503,9 +503,7 @@ impl ReachIndex {
             return Err(not_an_index());
         }
         if reaches.iter().any(|&reach| reach >= reach_count) {
-            return Err(malformed(
-                "a watercourses index naming a reach there is not",
-            ));
+            return Err(malformed("a water index naming a reach there is not"));
         }
         Ok(ReachIndex {
             grid,
@@ -551,11 +549,11 @@ impl Description {
         let (reach_count, point_count) = (rest.u32()?, rest.u32()?);
         let index_cells_per_side = rest.u32()?;
         if !(1..=MAX_INDEX_CELLS_PER_SIDE).contains(&index_cells_per_side) {
-            return Err(malformed("a watercourses index of no tiles or too many"));
+            return Err(malformed("a water index of no tiles or too many"));
         }
         let piece_count = rest.u32()? as usize;
         if piece_count.saturating_mul(size_of::<u32>()) > rest.0.len() {
-            return Err(malformed("watercourses in more pieces than they describe"));
+            return Err(malformed("water in more pieces than it describes"));
         }
         let first_reaches: Vec<u32> = (0..piece_count)
             .map(|_| rest.u32())
@@ -606,43 +604,39 @@ impl Description {
     }
 }
 
-fn not_watercourses() -> io::Error {
-    malformed("a section named watercourses that is no watercourses")
+fn not_water() -> io::Error {
+    malformed("a section named water that is no water")
 }
 
 impl<W: Write> PlanetWriter<W> {
-    /// Writes the planet's watercourses with an index of the reaches near each tile of
-    /// `index_grid`, refusing those [`Watercourses::validate`] refuses, more points than a
+    /// Writes the planet's water with an index of the reaches near each tile of
+    /// `index_grid`, refusing those [`Water::validate`] refuses, more points than a
     /// file counts, an index of more than [`MAX_INDEX_CELLS_PER_SIDE`] tiles a face side, and
     /// a second.
     ///
     /// Reaches are stored in the order given, in pieces of reaches that follow one another.
     /// A reader by place inflates the pieces holding the reaches it wants, so reaches listed
     /// place by place read fastest.
-    pub fn write_watercourses(
-        &mut self,
-        watercourses: &Watercourses,
-        index_grid: CubeGrid,
-    ) -> io::Result<()> {
-        self.write_watercourses_in_pieces_of(watercourses, index_grid, PIECE_BYTES)
+    pub fn write_water(&mut self, water: &Water, index_grid: CubeGrid) -> io::Result<()> {
+        self.write_water_in_pieces_of(water, index_grid, PIECE_BYTES)
     }
 
-    fn write_watercourses_in_pieces_of(
+    fn write_water_in_pieces_of(
         &mut self,
-        watercourses: &Watercourses,
+        water: &Water,
         index_grid: CubeGrid,
         piece_bytes: usize,
     ) -> io::Result<()> {
-        watercourses.validate()?;
-        let point_count = u32::try_from(watercourses.point_count())
+        water.validate()?;
+        let point_count = u32::try_from(water.point_count())
             .map_err(|_| malformed("more reach points than a file counts"))?;
         if index_grid.cells_per_side() > MAX_INDEX_CELLS_PER_SIDE {
-            return Err(malformed("a watercourses index of no tiles or too many"));
+            return Err(malformed("a water index of no tiles or too many"));
         }
-        let greatest_inflows = watercourses.greatest_inflows();
+        let greatest_inflows = water.greatest_inflows();
         let mut first_reaches = Vec::new();
         let mut pieces: Vec<Vec<u8>> = Vec::new();
-        for (number, reach) in watercourses.reaches.iter().enumerate() {
+        for (number, reach) in water.reaches.iter().enumerate() {
             let is_piece_full = pieces.last().is_none_or(|piece| piece.len() >= piece_bytes);
             if is_piece_full {
                 first_reaches.push(number as u32);
@@ -656,9 +650,9 @@ impl<W: Write> PlanetWriter<W> {
             piece.reserve(stored.encoded_len());
             stored.encode(piece);
         }
-        pieces.push(ReachIndex::new(watercourses, index_grid).encode());
+        pieces.push(ReachIndex::new(water, index_grid).encode());
         let description = Description {
-            reach_count: watercourses.reaches.len() as u32,
+            reach_count: water.reaches.len() as u32,
             point_count,
             index_grid,
             first_reaches,
@@ -666,7 +660,7 @@ impl<W: Write> PlanetWriter<W> {
 
         let mut described = description.encode();
         let description_len = Description::encoded_len(description.piece_count())?;
-        self.begin_section(SECTION_NAME, SectionKind::Watercourses, description_len)?;
+        self.begin_section(SECTION_NAME, SectionKind::Water, description_len)?;
         for piece in &pieces {
             let deflated = DeflatedPiece::new(piece)?;
             self.write_piece(&deflated.deflated, u64::from(deflated.inflated_len))?;
@@ -677,15 +671,15 @@ impl<W: Write> PlanetWriter<W> {
 }
 
 impl<R: Read + Seek> PlanetReader<R> {
-    /// The watercourses the file holds, none where it holds none, refusing a section of that
-    /// name that is no watercourses, ones that are not what their description counts, and a
+    /// The water the file holds, none where it holds none, refusing a section of that
+    /// name that is no water, ones that are not what their description counts, and a
     /// reach stored as following another than the one that brings it the most water.
-    pub fn watercourses(&mut self) -> io::Result<Option<Watercourses>> {
+    pub fn water(&mut self) -> io::Result<Option<Water>> {
         let Some(entry) = self.entry(SECTION_NAME) else {
             return Ok(None);
         };
-        if entry.kind != SectionKind::Watercourses {
-            return Err(not_watercourses());
+        if entry.kind != SectionKind::Water {
+            return Err(not_water());
         }
         let (offset, section_len) = (entry.offset(), entry.deflated_len);
         let described = entry.description().to_vec();
@@ -703,45 +697,43 @@ impl<R: Read + Seek> PlanetReader<R> {
                 followed.push(stored.greatest_inflow);
             }
         }
-        let watercourses = Watercourses { reaches };
-        if watercourses.point_count() as u64 != u64::from(description.point_count) {
-            return Err(malformed(
-                "watercourses that are not what their description counts",
-            ));
+        let water = Water { reaches };
+        if water.point_count() as u64 != u64::from(description.point_count) {
+            return Err(malformed("water that is not what its description counts"));
         }
-        watercourses.validate()?;
-        if followed != watercourses.greatest_inflows() {
+        water.validate()?;
+        if followed != water.greatest_inflows() {
             return Err(malformed(
                 "a reach said to follow another than brings it the most water",
             ));
         }
-        Ok(Some(watercourses))
+        Ok(Some(water))
     }
 }
 
-/// Reads a planet's watercourses by place: the reaches near a tile, and their curves, with
+/// Reads a planet's water by place: the reaches near a tile, and their curves, with
 /// only the pieces that hold them inflated.
 ///
 /// It holds the section's index, four bytes a tile and four for each reach listed in one. A
 /// reach read alone is checked as far as it can be without the others
-/// ([`PlanetReader::watercourses`] checks the whole).
-pub struct WatercoursesReader<R> {
+/// ([`PlanetReader::water`] checks the whole).
+pub struct WaterReader<R> {
     from: R,
     description: Description,
     piece_locations: Vec<PieceLocation>,
     index: ReachIndex,
 }
 
-impl<R: ReadAt> WatercoursesReader<R> {
-    /// Opens a planet's watercourses, reading their index and none of the reaches, none for
+impl<R: ReadAt> WaterReader<R> {
+    /// Opens a planet's water, reading their index and none of the reaches, none for
     /// a planet without any.
     pub fn open(from: R) -> io::Result<Option<Self>> {
         let planet = PlanetReader::open(PositionedReader::at_start(&from)?)?;
         let Some(entry) = planet.entry(SECTION_NAME) else {
             return Ok(None);
         };
-        if entry.kind != SectionKind::Watercourses {
-            return Err(not_watercourses());
+        if entry.kind != SectionKind::Water {
+            return Err(not_water());
         }
         let mut rest = ByteReader(entry.description());
         let description = Description::decode(&mut rest)?;
@@ -753,7 +745,7 @@ impl<R: ReadAt> WatercoursesReader<R> {
             description.index_grid,
             description.reach_count,
         )?;
-        Ok(Some(WatercoursesReader {
+        Ok(Some(WaterReader {
             from,
             description,
             piece_locations,
@@ -809,7 +801,7 @@ impl<R: ReadAt> WatercoursesReader<R> {
     }
 
     /// The curves of the reaches of these numbers, in the order asked, as
-    /// [`Watercourses::curves`] gives them from the whole. Each takes the reach, the reach it
+    /// [`Water::curves`] gives them from the whole. Each takes the reach, the reach it
     /// flows into and the reach it follows.
     pub fn curves(&self, numbers: &[u32]) -> io::Result<Vec<ReachCurve<'static>>> {
         let mut pieces = HashMap::new();
@@ -853,14 +845,14 @@ mod tests {
     }
 
     /// Two streams that meet and run on to the sea as one.
-    fn two_streams_and_a_river() -> Watercourses {
+    fn two_streams_and_a_river() -> Water {
         let meeting = point(0.0, 50.0, 7.0);
         let mouth = ReachPoint {
             direction: [0.0, 0.3, 1.0],
             bed_elevation_m: 0.0,
             flow_m3_per_s: 7.0,
         };
-        Watercourses {
+        Water {
             reaches: vec![
                 Reach {
                     points: vec![point(-0.2, 300.0, 3.0), point(-0.1, 120.0, 3.5), meeting],
@@ -884,19 +876,19 @@ mod tests {
         CubeGrid::new(INDEX_CELLS_PER_SIDE)
     }
 
-    /// A file of these watercourses, each piece of reaches begun once the last holds this
+    /// A file of this water, each piece of reaches begun once the last holds this
     /// many bytes.
-    fn file_in_pieces_of(watercourses: &Watercourses, piece_bytes: usize) -> Vec<u8> {
+    fn file_in_pieces_of(water: &Water, piece_bytes: usize) -> Vec<u8> {
         let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
         writer
-            .write_watercourses_in_pieces_of(watercourses, index_grid(), piece_bytes)
+            .write_water_in_pieces_of(water, index_grid(), piece_bytes)
             .unwrap();
         writer.finish().unwrap().into_inner()
     }
 
-    fn file_with(watercourses: Option<&Watercourses>) -> Vec<u8> {
-        match watercourses {
-            Some(watercourses) => file_in_pieces_of(watercourses, PIECE_BYTES),
+    fn file_with(water: Option<&Water>) -> Vec<u8> {
+        match water {
+            Some(water) => file_in_pieces_of(water, PIECE_BYTES),
             None => {
                 let writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
                 writer.finish().unwrap().into_inner()
@@ -904,34 +896,31 @@ mod tests {
         }
     }
 
-    fn read(file: Vec<u8>) -> io::Result<Option<Watercourses>> {
-        PlanetReader::open(Cursor::new(file))?.watercourses()
+    fn read(file: Vec<u8>) -> io::Result<Option<Water>> {
+        PlanetReader::open(Cursor::new(file))?.water()
     }
 
     #[test]
-    fn watercourses_read_back_as_written_and_a_file_without_any_has_none() {
-        let watercourses = two_streams_and_a_river();
+    fn water_read_back_as_written_and_a_file_without_any_has_none() {
+        let water = two_streams_and_a_river();
+        assert_eq!(read(file_with(Some(&water))).unwrap(), Some(water));
         assert_eq!(
-            read(file_with(Some(&watercourses))).unwrap(),
-            Some(watercourses)
-        );
-        assert_eq!(
-            read(file_with(Some(&Watercourses::default()))).unwrap(),
-            Some(Watercourses::default())
+            read(file_with(Some(&Water::default()))).unwrap(),
+            Some(Water::default())
         );
         assert_eq!(read(file_with(None)).unwrap(), None);
     }
 
-    fn changed(change: impl FnOnce(&mut Watercourses)) -> Watercourses {
-        let mut watercourses = two_streams_and_a_river();
-        change(&mut watercourses);
-        watercourses
+    fn changed(change: impl FnOnce(&mut Water)) -> Water {
+        let mut water = two_streams_and_a_river();
+        change(&mut water);
+        water
     }
 
     #[test]
-    fn watercourses_that_could_not_be_are_refused_by_the_writer() {
+    fn water_that_could_not_be_are_refused_by_the_writer() {
         two_streams_and_a_river().validate().unwrap();
-        let not_watercourses = [
+        let not_water = [
             changed(|all| all.reaches[1].points.truncate(1)),
             changed(|all| all.reaches[0].points[0].flow_m3_per_s = -1.0),
             changed(|all| all.reaches[0].points[1].bed_elevation_m = f32::NAN),
@@ -942,16 +931,16 @@ mod tests {
             changed(|all| all.reaches[1].downstream = Some(0)),
             changed(|all| all.reaches[2].downstream = Some(2)),
         ];
-        for watercourses in not_watercourses {
+        for water in not_water {
             let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
-            assert_refused(writer.write_watercourses(&watercourses, index_grid()));
+            assert_refused(writer.write_water(&water, index_grid()));
         }
     }
 
     #[test]
     fn reaches_that_flow_round_in_a_ring_are_refused() {
         let (a, b) = (point(0.0, 10.0, 1.0), point(0.1, 10.0, 1.0));
-        let ring = Watercourses {
+        let ring = Water {
             reaches: vec![
                 Reach {
                     points: vec![a, b],
@@ -967,13 +956,11 @@ mod tests {
     }
 
     #[test]
-    fn a_second_watercourses_and_a_section_of_that_name_and_another_kind_are_refused() {
+    fn a_second_water_and_a_section_of_that_name_and_another_kind_are_refused() {
         let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
-        let watercourses = two_streams_and_a_river();
-        writer
-            .write_watercourses(&watercourses, index_grid())
-            .unwrap();
-        assert_refused(writer.write_watercourses(&watercourses, index_grid()));
+        let water = two_streams_and_a_river();
+        writer.write_water(&water, index_grid()).unwrap();
+        assert_refused(writer.write_water(&water, index_grid()));
 
         let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
         writer
@@ -982,14 +969,14 @@ mod tests {
         writer.end_section(Vec::new()).unwrap();
         let file = writer.finish().unwrap().into_inner();
         assert_refused(read(file.clone()));
-        assert!(WatercoursesReader::open(file).is_err());
+        assert!(WaterReader::open(file).is_err());
     }
 
     #[test]
     fn an_index_of_more_tiles_than_a_reader_holds_is_refused() {
         let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
         let too_many = CubeGrid::new(MAX_INDEX_CELLS_PER_SIDE + 1);
-        assert_refused(writer.write_watercourses(&two_streams_and_a_river(), too_many));
+        assert_refused(writer.write_water(&two_streams_and_a_river(), too_many));
     }
 
     #[test]
@@ -1032,9 +1019,9 @@ mod tests {
 
     /// A river running east along the equator, joined from the north by a creek. The creek is
     /// listed first, so that it is not the first inflow by number that the river follows.
-    fn a_river_joined_by_a_creek() -> Watercourses {
+    fn a_river_joined_by_a_creek() -> Water {
         let meeting = point_at(0.3, 0.0, 100.0, JOINED_FLOW_M3_PER_S);
-        Watercourses {
+        Water {
             reaches: vec![
                 Reach {
                     points: vec![
@@ -1071,9 +1058,9 @@ mod tests {
 
     #[test]
     fn a_reach_passes_through_its_points_with_their_beds_and_flows() {
-        let watercourses = a_river_joined_by_a_creek();
-        let curves = watercourses.curves();
-        let points = &watercourses.reaches[RIVER_BELOW].points;
+        let water = a_river_joined_by_a_creek();
+        let curves = water.curves();
+        let points = &water.reaches[RIVER_BELOW].points;
         for segment in 0..curves.segment_count(RIVER_BELOW) {
             for (share, point) in [(0.0, points[segment]), (1.0, points[segment + 1])] {
                 let place = curves.place_at(RIVER_BELOW, segment, share);
@@ -1086,9 +1073,9 @@ mod tests {
 
     #[test]
     fn a_bed_falls_all_the_way_between_two_points_and_is_half_way_down_at_the_half() {
-        let watercourses = a_river_joined_by_a_creek();
-        let curves = watercourses.curves();
-        for reach in 0..watercourses.reaches.len() {
+        let water = a_river_joined_by_a_creek();
+        let curves = water.curves();
+        for reach in 0..water.reaches.len() {
             for segment in 0..curves.segment_count(reach) {
                 let beds: Vec<f64> = shares()
                     .map(|share| curves.place_at(reach, segment, share).bed_elevation_m)
@@ -1102,8 +1089,8 @@ mod tests {
 
     #[test]
     fn a_reach_carries_its_own_flow_until_the_very_point_it_joins_another() {
-        let watercourses = a_river_joined_by_a_creek();
-        let curves = watercourses.curves();
+        let water = a_river_joined_by_a_creek();
+        let curves = water.curves();
         let last = curves.segment_count(CREEK) - 1;
         for share in shares().filter(|&share| share < 1.0) {
             let flow = curves.place_at(CREEK, last, share).flow_m3_per_s;
@@ -1121,8 +1108,8 @@ mod tests {
 
     #[test]
     fn the_reach_bringing_the_most_water_runs_straight_on_through_a_junction() {
-        let watercourses = a_river_joined_by_a_creek();
-        let curves = watercourses.curves();
+        let water = a_river_joined_by_a_creek();
+        let curves = water.curves();
         let leaving = heading(&curves, RIVER_BELOW, 0, 0.0);
         let last_above = curves.segment_count(RIVER_ABOVE) - 1;
         let river_arriving = heading(&curves, RIVER_ABOVE, last_above, 1.0);
@@ -1133,8 +1120,8 @@ mod tests {
 
     #[test]
     fn a_creek_turns_towards_the_way_the_river_runs_on_as_it_joins() {
-        let watercourses = a_river_joined_by_a_creek();
-        let curves = watercourses.curves();
+        let water = a_river_joined_by_a_creek();
+        let curves = water.curves();
         let last = curves.segment_count(CREEK) - 1;
         let downstream_way = heading(&curves, RIVER_BELOW, 0, 0.0);
         let before_joining = heading(&curves, CREEK, last, 0.0).dot(downstream_way);
@@ -1149,26 +1136,26 @@ mod tests {
     const ONE_REACH_A_PIECE: usize = 1;
 
     #[test]
-    fn watercourses_in_many_pieces_read_back_as_written_whole_and_reach_by_reach() {
-        let watercourses = a_river_joined_by_a_creek();
-        let file = file_in_pieces_of(&watercourses, ONE_REACH_A_PIECE);
-        assert_eq!(read(file.clone()).unwrap().as_ref(), Some(&watercourses));
-        let reader = WatercoursesReader::open(file).unwrap().unwrap();
-        assert_eq!(reader.piece_locations.len(), watercourses.reaches.len());
+    fn water_in_many_pieces_read_back_as_written_whole_and_reach_by_reach() {
+        let water = a_river_joined_by_a_creek();
+        let file = file_in_pieces_of(&water, ONE_REACH_A_PIECE);
+        assert_eq!(read(file.clone()).unwrap().as_ref(), Some(&water));
+        let reader = WaterReader::open(file).unwrap().unwrap();
+        assert_eq!(reader.piece_locations.len(), water.reaches.len());
         assert_eq!(
             reader.reaches(&[2, 0, 1]).unwrap(),
-            [2, 0, 1].map(|number: usize| watercourses.reaches[number].clone())
+            [2, 0, 1].map(|number: usize| water.reaches[number].clone())
         );
         assert_refused(reader.reaches(&[3]));
     }
 
     #[test]
     fn a_reader_by_place_gives_each_reach_the_curve_the_whole_gives_it() {
-        let watercourses = a_river_joined_by_a_creek();
-        let whole = watercourses.curves();
+        let water = a_river_joined_by_a_creek();
+        let whole = water.curves();
         for piece_bytes in [ONE_REACH_A_PIECE, PIECE_BYTES] {
-            let file = file_in_pieces_of(&watercourses, piece_bytes);
-            let reader = WatercoursesReader::open(file).unwrap().unwrap();
+            let file = file_in_pieces_of(&water, piece_bytes);
+            let reader = WaterReader::open(file).unwrap().unwrap();
             let curves = reader.curves(&[0, 1, 2]).unwrap();
             for (number, curve) in curves.iter().enumerate() {
                 assert_eq!(*curve, whole.curve(number));
@@ -1179,14 +1166,12 @@ mod tests {
     #[test]
     fn every_reach_is_listed_in_every_tile_its_curve_crosses_and_not_in_every_tile() {
         const PLACES_PER_SEGMENT: u32 = 256;
-        let watercourses = a_river_joined_by_a_creek();
-        let reader = WatercoursesReader::open(file_with(Some(&watercourses)))
-            .unwrap()
-            .unwrap();
+        let water = a_river_joined_by_a_creek();
+        let reader = WaterReader::open(file_with(Some(&water))).unwrap().unwrap();
         let grid = reader.index_grid();
         assert_eq!(grid, index_grid());
-        let curves = watercourses.curves();
-        for reach in 0..watercourses.reaches.len() {
+        let curves = water.curves();
+        for reach in 0..water.reaches.len() {
             for segment in 0..curves.segment_count(reach) {
                 for step in 0..=PLACES_PER_SEGMENT {
                     let share = f64::from(step) / f64::from(PLACES_PER_SEGMENT);
@@ -1201,29 +1186,29 @@ mod tests {
             .filter(|&tile| !reader.index.reaches_near(tile).is_empty())
             .count();
         assert!(tiles_with_reaches > 0 && tiles_with_reaches < grid.sample_count() / 4);
-        let creeks_head = watercourses.reaches[CREEK].points[0].place();
+        let creeks_head = water.reaches[CREEK].points[0].place();
         let (face, row, column) = grid.sample_containing(creeks_head);
         assert_eq!(reader.reaches_near(face, row, column), [CREEK as u32]);
     }
 
     #[test]
     fn a_reach_stored_as_following_the_lesser_inflow_is_refused_when_the_whole_is_read() {
-        let watercourses = a_river_joined_by_a_creek();
-        let mut inflows = watercourses.greatest_inflows();
+        let water = a_river_joined_by_a_creek();
+        let mut inflows = water.greatest_inflows();
         assert_eq!(inflows[RIVER_BELOW], Some(RIVER_ABOVE as u32));
         inflows[RIVER_BELOW] = Some(CREEK as u32);
         let mut piece = Vec::new();
-        for (reach, greatest_inflow) in watercourses.reaches.iter().zip(inflows) {
+        for (reach, greatest_inflow) in water.reaches.iter().zip(inflows) {
             let stored = StoredReach {
                 reach: reach.clone(),
                 greatest_inflow,
             };
             stored.encode(&mut piece);
         }
-        let pieces = [piece, ReachIndex::new(&watercourses, index_grid()).encode()];
+        let pieces = [piece, ReachIndex::new(&water, index_grid()).encode()];
         let description = Description {
-            reach_count: watercourses.reaches.len() as u32,
-            point_count: watercourses.point_count() as u32,
+            reach_count: water.reaches.len() as u32,
+            point_count: water.point_count() as u32,
             index_grid: index_grid(),
             first_reaches: vec![0],
         };
@@ -1231,7 +1216,7 @@ mod tests {
         let mut writer = PlanetWriter::begin(Cursor::new(Vec::new()), &header()).unwrap();
         let description_len = Description::encoded_len(pieces.len()).unwrap();
         writer
-            .begin_section(SECTION_NAME, SectionKind::Watercourses, description_len)
+            .begin_section(SECTION_NAME, SectionKind::Water, description_len)
             .unwrap();
         for piece in &pieces {
             let deflated = DeflatedPiece::new(piece).unwrap();
