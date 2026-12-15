@@ -19,6 +19,8 @@ pub enum MaterialFamily {
     ChemicalOrOrganic,
     Metamorphic,
     Water,
+    /// Air: a stratum empty of rock and water.
+    Gas,
 }
 
 struct MaterialInfo {
@@ -153,6 +155,8 @@ named_list! {
         Liquid = "liquid",
         Ice = "ice",
         Snow = "snow",
+        /// Empty of rock and water: an opening between the stratum over it and the one under.
+        Gas = "gas",
     }
 }
 
@@ -176,6 +180,11 @@ impl Form {
     /// Whether the form is water's, liquid or frozen.
     pub fn is_water(self) -> bool {
         matches!(self, Form::Liquid | Form::Ice | Form::Snow)
+    }
+
+    /// Whether a stratum of the form is air: empty space inside a column, known to be empty.
+    pub fn is_gas(self) -> bool {
+        self == Form::Gas
     }
 }
 
@@ -319,13 +328,19 @@ mod tests {
     #[test]
     fn a_form_is_of_one_family_and_only_solid_of_none() {
         for &form in Form::ALL {
-            let families = [form.is_soil(), form.is_loose(), form.is_water()]
-                .into_iter()
-                .filter(|&is| is)
-                .count();
+            let families = [
+                form.is_soil(),
+                form.is_loose(),
+                form.is_water(),
+                form.is_gas(),
+            ]
+            .into_iter()
+            .filter(|&is| is)
+            .count();
             assert_eq!(families, usize::from(form != Form::Solid), "{form:?}");
         }
         assert!(Form::Loam.is_soil() && Form::Gravel.is_loose() && Form::Ice.is_water());
+        assert!(Form::Gas.is_gas());
         assert_eq!(Form::ALL.iter().filter(|form| form.is_soil()).count(), 12);
     }
 }

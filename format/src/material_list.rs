@@ -193,4 +193,6 @@ materials! {
 
     SALT_WATER = "salt water", Water;
     FRESH_WATER = "fresh water", Water;
+
+    AIR = "air", Gas;
 }

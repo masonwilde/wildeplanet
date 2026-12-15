@@ -167,6 +167,17 @@ section's start plus the file lengths of the pieces before it.
 - Water strata are the strata from the top whose form is `liquid`, `ice` or `snow`
   (`Form::is_water`), before the first stratum of any other form. A sea laid by `cover_with_sea`
   is `salt water` in the form `liquid`.
+- An air stratum, one whose form is `gas` (`Form::is_gas`), is empty space of its thickness
+  between the stratum over it and the one under: an overhang, an arch, an undercut, a cave.
+  The columns beside it say what it opens onto. Its material is `air`.
+  - Air over a column's top is never stored.
+  - Not known and empty stay apart: a stratum of unknown material is rock or water nobody
+    named.
+  - Its traits, age, setting, event and strain are stored as given and say nothing.
+  - Depths are thicknesses summed, air's included. Solid elevation is the top of the highest
+    ground, a roof's where there is one. Water under a roof is a water stratum lower down
+    and is not among the column's water strata.
+  - A band of a column cut by depth may begin or end in air.
 - A last stratum whose depth is not known has thickness not known.
 - A loose or soil stratum's thickness is the cell's average.
 
@@ -403,13 +414,13 @@ temperature and rain by the criteria of Beck et al. 2018 (Scientific Data 5, 180
 
 ## The lists
 
-**Materials**, `material::Material`, the list in `format/src/material_list.rs`: 179. The rocks of
+**Materials**, `material::Material`, the list in `format/src/material_list.rs`: 180. The rocks of
 Wikipedia's List of rock types as it stood on 2026-12-12, each under one name, with `rock salt`,
-`gypsum` and `peat`, and `salt water` and `fresh water`. Lower case with spaces: `granite`,
+`gypsum` and `peat`, `salt water` and `fresh water`, and `air`. Lower case with spaces: `granite`,
 `alkali feldspar granite`, `salt water`. Each has a `MaterialFamily`: `Plutonic`, `Volcanic`,
-`Clastic`, `ChemicalOrOrganic`, `Metamorphic`, `Water`.
+`Clastic`, `ChemicalOrOrganic`, `Metamorphic`, `Water`, `Gas`.
 
-**Forms**, `material::Form`, 22, stored by name:
+**Forms**, `material::Form`, 23, stored by name:
 
 | Group | Test | Forms |
 |---|---|---|
@@ -417,6 +428,7 @@ Wikipedia's List of rock types as it stood on 2026-12-12, each under one name, w
 | loose ground | `Form::is_loose` | `boulders`, `gravel`, `sand`, `silt`, `clay`, `mixed sizes` |
 | soil, twelve textures | `Form::is_soil` | `soil sand`, `loamy sand`, `sandy loam`, `loam`, `silt loam`, `soil silt`, `sandy clay loam`, `clay loam`, `silty clay loam`, `sandy clay`, `silty clay`, `soil clay` |
 | water | `Form::is_water` | `liquid`, `ice`, `snow` |
+| air | `Form::is_gas` | `gas` |
 
 **Settings**, `material::Setting`, stored by number: 1 `ridge`, 2 `craton`, 3 `arc`, 4 `rift`,
 5 `shallow sea`, 6 `shelf`, 7 `deep sea`, 8 `land`, 9 `wedge`.
@@ -613,7 +625,7 @@ keeps no blocks.
 | `Traits { stony, carbon, rust, spare }`, `Traits::MAX`, `Traits::from_byte(u8)` | a stratum's traits |
 | `RecordedTraits { stony, carbon, rust }` | which traits a file records |
 | `NameTable::new(materials, forms)`, `NameTable::known()` | a file's names; every name the crate knows |
-| `NameTable::materials()`, `.forms()`, `.material_name(u8)`, `.form_name(u8)`, `.is_water_form(u8)` | names by stored number |
+| `NameTable::materials()`, `.forms()`, `.material_name(u8)`, `.form_name(u8)`, `.is_water_form(u8)`, `.is_gas_form(u8)` | names by stored number |
 | `Columns` | columns as stored: counts, then each stratum value as an array |
 | `Column` | one column of a `Columns` |
 
@@ -633,8 +645,11 @@ keeps no blocks.
 | `.bend_axes()` | per column, `&[[f32; 3]]` |
 
 `push` refuses over 255 strata (`more strata than a column holds`), a material or form the names
-do not list (`a material the planet does not name`, `a form the planet does not name`) and a
-thickness under 0 (`a stratum of thickness under nought`).
+do not list (`a material the planet does not name`, `a form the planet does not name`), a
+thickness under 0 (`a stratum of thickness under nought`), and air that is the column's first
+stratum (`a column that begins with air`), its last (`a column that ends in air`) or of unknown
+thickness (`air of no known thickness`). Reading does not check air again: a file another
+writer made is read as stored.
 
 `Column`: `.len()`, `.is_empty()`, `.strata_range()`, `.state()`, `.stratum(index_from_top)`,
 `.strata()`, `.material_name(index_from_top)`, `.form_name(index_from_top)`,
@@ -647,7 +662,7 @@ past the column's strata.
 |---|---|
 | `Material::ALL`, `Material::<NAME>` constants, `.name()`, `.family()`, `Material::from_name` | the materials |
 | `MaterialFamily` | a material's family |
-| `Form::ALL`, `.name()`, `Form::from_name`, `.is_soil()`, `.is_loose()`, `.is_water()` | the forms |
+| `Form::ALL`, `.name()`, `Form::from_name`, `.is_soil()`, `.is_loose()`, `.is_water()`, `.is_gas()` | the forms |
 | `Setting`, `Event`: `ALL`, `.name()`, `from_name`, `.number()`, `from_number(u8)` | stored by number from 1; `from_number` gives `None` for 0 and past the last |
 
 ### `field`
@@ -1016,6 +1031,8 @@ default layout.
 | 1,024 | 45,424,550 | 1.8 | 8,113,192 | 26,522,593 | 8,421,951 | 962,531 | 979,658 | 110,697 | 138,960 | 148,382 |
 | 8,192 | 723,064,989 | 92.6 | 118,396,275 | 429,869,298 | 165,544,409 | 962,531 | 979,658 | 2,715,498 | 3,451,074 | 148,382 |
 
+- Since `air` and `gas` joined the names a file lists, every file is 8 bytes longer than the
+  table says (measured at 128 a face: 4,109,450 bytes under a name 3 letters shorter).
 - The rivers are the same bytes at 1,024 and 8,192 a face, both being routed at 512. At 1,024
   they are 369 reaches of 8,900 points to 184 mouths, 5,126 km in all, the greatest carrying
   50.0 m³/s, their beds 20 m under the ground on average and 566 m at the deepest gorge.

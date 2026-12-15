@@ -69,7 +69,9 @@ fn texture(rock: Option<Material>) -> Form {
         Some(MaterialFamily::Volcanic) => Form::SiltyClayLoam,
         Some(MaterialFamily::ChemicalOrOrganic) => Form::ClayLoam,
         Some(MaterialFamily::Clastic) => Form::SiltLoam,
-        Some(MaterialFamily::Metamorphic | MaterialFamily::Water) | None => Form::Loam,
+        Some(MaterialFamily::Metamorphic | MaterialFamily::Water | MaterialFamily::Gas) | None => {
+            Form::Loam
+        }
     }
 }
 

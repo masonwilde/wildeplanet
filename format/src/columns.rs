@@ -167,6 +167,15 @@ pub struct ColumnState {
     pub erosion_rate_m_per_my: Option<f32>,
 }
 
+/// Whether a stored number, from 1, is one a list of a planet's names marks.
+fn is_listed(marks: &[bool], number: u8) -> bool {
+    usize::from(number)
+        .checked_sub(1)
+        .and_then(|index| marks.get(index))
+        .copied()
+        .unwrap_or(false)
+}
+
 /// The names a planet numbers its materials and its forms by, the first of each being number 1
 /// and nought being not known.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +189,8 @@ pub struct NameTable {
     form_numbers: Vec<u8>,
     /// Whether each of the planet's forms is water, liquid or frozen.
     form_is_water: Vec<bool>,
+    /// Whether each of the planet's forms is air's.
+    form_is_gas: Vec<bool>,
 }
 
 impl NameTable {
@@ -209,16 +220,20 @@ impl NameTable {
             .iter()
             .map(|form| number_of(&forms, form.name()))
             .collect();
-        let form_is_water = forms
-            .iter()
-            .map(|name| Form::from_name(name).is_some_and(Form::is_water))
-            .collect();
+        let forms_that = |is: fn(Form) -> bool| {
+            forms
+                .iter()
+                .map(|name| Form::from_name(name).is_some_and(is))
+                .collect()
+        };
+        let (form_is_water, form_is_gas) = (forms_that(Form::is_water), forms_that(Form::is_gas));
         Ok(NameTable {
             materials,
             forms,
             material_numbers,
             form_numbers,
             form_is_water,
+            form_is_gas,
         })
     }
 
@@ -260,11 +275,12 @@ impl NameTable {
 
     /// Whether a stored form number is water's, liquid or frozen.
     pub fn is_water_form(&self, form: u8) -> bool {
-        usize::from(form)
-            .checked_sub(1)
-            .and_then(|index| self.form_is_water.get(index))
-            .copied()
-            .unwrap_or(false)
+        is_listed(&self.form_is_water, form)
+    }
+
+    /// Whether a stored form number is air's: the stratum is empty of rock and water.
+    pub fn is_gas_form(&self, form: u8) -> bool {
+        is_listed(&self.form_is_gas, form)
     }
 
     fn material_number(&self, material: Material) -> io::Result<u8> {
@@ -429,10 +445,24 @@ impl Columns {
     }
 
     /// Adds the next column, its strata from the top down, refusing more strata than a column
-    /// holds, a material or form the names do not list and a thickness under nought.
+    /// holds, a material or form the names do not list, a thickness under nought, and air
+    /// that is the column's first or last stratum or is of no known thickness.
     pub fn push(&mut self, state: ColumnState, strata: &[Stratum]) -> io::Result<()> {
         if strata.len() > MAX_STRATA {
             return Err(malformed("more strata than a column holds"));
+        }
+        let is_air = |stratum: &Stratum| stratum.form.is_some_and(Form::is_gas);
+        if strata.first().is_some_and(is_air) {
+            return Err(malformed("a column that begins with air"));
+        }
+        if strata.last().is_some_and(is_air) {
+            return Err(malformed("a column that ends in air"));
+        }
+        if strata
+            .iter()
+            .any(|stratum| is_air(stratum) && stratum.thickness_m.is_none())
+        {
+            return Err(malformed("air of no known thickness"));
         }
         let is_negative =
             |thickness_m: Option<f32>| thickness_m.is_some_and(|thickness_m| thickness_m < 0.0);
@@ -1268,6 +1298,37 @@ pub(crate) mod tests {
         columns
             .push(ColumnState::default(), &[of_no_thickness])
             .unwrap();
+    }
+
+    #[test]
+    fn air_is_taken_between_two_strata_and_refused_first_last_or_of_no_known_thickness() {
+        let air = Stratum {
+            material: Some(Material::AIR),
+            form: Some(Form::Gas),
+            thickness_m: Some(8.0),
+            ..Stratum::default()
+        };
+        let of_no_known_thickness = Stratum {
+            thickness_m: None,
+            ..air
+        };
+        let mut columns = Columns::new(Arc::new(NameTable::known()), RecordedTraits::default());
+        let state = ColumnState::default();
+        assert_refused(columns.push(state, &[air, basement()]));
+        assert_refused(columns.push(state, &[folded_limestone(), air]));
+        assert_refused(columns.push(
+            state,
+            &[folded_limestone(), of_no_known_thickness, basement()],
+        ));
+        assert_eq!((columns.len(), columns.strata_len()), (0, 0));
+
+        columns
+            .push(state, &[folded_limestone(), air, basement()])
+            .unwrap();
+        let column = columns.column(0);
+        assert_eq!(column.stratum(1), air);
+        assert!(columns.names().is_gas_form(columns.forms()[1]));
+        assert!(!columns.names().is_gas_form(columns.forms()[0]));
     }
 
     #[test]
