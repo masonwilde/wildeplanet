@@ -2,6 +2,11 @@
 resolver = "3"
 members = ["format", "preview"]
 
+# The version of every crate here, which is the last tag. It moves in the commit that is
+# tagged.
+[workspace.package]
+version = "0.2.0"
+
 # The test planet's noise visits every cell, so even the test build is optimised.
 [profile.dev]
 opt-level = 3
