@@ -95,7 +95,7 @@ impl Downstream {
     }
 
     /// The number a reach stores: a reach's own, a body's after the reaches'.
-    fn encode(self, reach_count: u32) -> u32 {
+    pub(crate) fn encode(self, reach_count: u32) -> u32 {
         match self {
             Downstream::Nothing => NO_REACH,
             Downstream::Reach(reach) => reach,
@@ -103,7 +103,7 @@ impl Downstream {
         }
     }
 
-    fn decode(number: u32, reach_count: u32) -> Downstream {
+    pub(crate) fn decode(number: u32, reach_count: u32) -> Downstream {
         match number {
             NO_REACH => Downstream::Nothing,
             reach if reach < reach_count => Downstream::Reach(reach),

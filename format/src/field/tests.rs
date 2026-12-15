@@ -66,6 +66,14 @@ fn biome() -> Field {
     .unwrap()
 }
 
+/// A field of numbers too great for any type but the widest whole one.
+fn drains_to() -> Field {
+    let grid = CubeGrid::new(2);
+    let description = FieldDescription::plain("drains_to", grid, StoredType::U32);
+    let numbers = (0..grid.sample_count()).map(|index| u32::MAX - index as u32);
+    Field::new(description, Values::U32(numbers.collect())).unwrap()
+}
+
 fn file_of_fields(fields: &[Field]) -> Vec<u8> {
     let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
     for field in fields {
@@ -108,7 +116,7 @@ fn pieces_of(field: &Field) -> Vec<DeflatedPiece> {
 
 #[test]
 fn a_planet_of_several_fields_reads_back_the_same_whole_through_either_reader() {
-    let fields = [elevation(), temperature(), biome()];
+    let fields = [elevation(), temperature(), biome(), drains_to()];
     let file = file_of_fields(&fields);
     let mut planet = PlanetReader::open(Cursor::new(&file)).unwrap();
     for field in &fields {

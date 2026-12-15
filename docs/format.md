@@ -259,7 +259,7 @@ type. The pieces lie in the section in block order with nothing between them.
 | grid, `cells_per_side` | `u32` |
 | `block_side`, cells | `u32` |
 | `layer_count` | `u32` |
-| `stored_type`: 1 `U8`, 2 `I16`, 3 `U16`, 4 `F32` | `u8` |
+| `stored_type`: 1 `U8`, 2 `I16`, 3 `U16`, 4 `F32`, 5 `U32` | `u8` |
 | `scale` | `f64` |
 | `offset` | `f64` |
 | whether a stored number means no data: 0 no, else yes | `u8` |
@@ -558,9 +558,28 @@ the stored number of a value.
 | `rain` | `climate::rain` | `U16` | 12, `Year` | stored × 0.01 `mm/day`, mean rain of the part, snow as the water it melts to, a day being 86,400 s | 65,535 |
 | `biome` | `biome` | `U8` | 1 | a kind: the biome whose name the field's `category_names` give the stored number | 0 |
 | `root_depth` | `root_depth` | `U16` | 1 | stored × 0.01 `m`, the depth under the solid ground above which 95 % of the roots lie (D95) | 65,535 |
+| `drains_to` | `drains_to` | `U32` | 1 | where the cell's water first meets the planet's water, below | `u32::MAX` − 2 |
 
 A value that is not a number is stored as not known. A value past what the type holds is stored
 as the nearest number that is not the one for not known.
+
+**Drains to** lies on any grid. It is the routing its writer did, stored so that no reader
+routes water over the cells' mean heights and comes to another answer than the file's
+watercourses.
+
+| Stored | Means | `DrainsTo` |
+|---|---|---|
+| under the water section's reach count | that reach | `Reach(number)` |
+| the reach count and up, to `u32::MAX` − 16 | a body of standing water, its number after the reaches', as a reach stores what it flows into | `Body(number)` |
+| `u32::MAX` (`TO_SEA`) | straight to the sea, or a cell of the sea | `Sea` |
+| `u32::MAX` − 1 (`TO_SINK`) | ends on dry land without meeting a reach or a body | `Sink` |
+| `u32::MAX` − 2 (`NO_DATA`) | not known | none |
+
+- Reading a number takes the reach count of the file's water (`drains_to::drains_to(stored,
+  reach_count)`, `drains_to::stored_number(Option<DrainsTo>, reach_count)`).
+- A reach's watershed is the cells that drain to it and to every reach and body above it. A
+  basin is the watershed of a reach that flows into nothing or of a body nothing leaves.
+- The file does not check the field against its water.
 
 **Biome** lies on any grid, the ground's for a writer that knows it that finely. A reader
 matches a stored number by the name the file lists for it (`biome::BiomeNumbers`) and never by
@@ -681,7 +700,8 @@ re-exported at the crate root.
 | `material` | the lists |
 | `field` | the field section |
 | `orbit` | the orbit section and `Orbit` |
-| `water` | the water section, `Water`, `ReachCurves` and `WaterReader` |
+| `water` | the water section, `Water`, `WaterBody`, `ReachCurves` and `WaterReader` |
+| `drains_to` | the `drains_to` field and `DrainsTo` |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
 | `root_depth` | the `root_depth` field |
@@ -865,7 +885,7 @@ past the column's strata.
 
 | Item | Gives |
 |---|---|
-| `StoredType::{U8, I16, U16, F32}`, `.size_bytes()` | the stored type |
+| `StoredType::{U8, I16, U16, F32, U32}`, `.size_bytes()` | the stored type |
 | `StoredType::stored_number_of(value, scale, offset, no_data)` | the number the type stores for a value: `no_data` for `None` and for what is not a number, else (value − offset) / scale, rounded and held within the type short of `no_data` for the whole types. Panics for `None` with no `no_data` |
 | `LayerNames::{Plain, Year { first_start_year_fraction }, Named(Vec<String>)}` | what the layers are |
 | `FieldDescription { name, blocks, layer_count, stored_type, scale, offset, no_data, unit, layer_names, category_names }` | the description, `blocks` a `BlockLayout` |
@@ -874,7 +894,7 @@ past the column's strata.
 | `.with_block_side(block_side)`, `.grid()` | the same field in other blocks; its grid |
 | `.value_count()`, `.block_value_count()` | stored numbers in the field and in a block |
 | `.value_of(stored_number)`, `.stored_number_of(value)` | the value a stored number stands for, `None` for no data; the reverse, by `StoredType::stored_number_of` |
-| `Values::{U8, I16, U16, F32}`, `.stored_type()`, `.len()`, `.is_empty()`, `.stored_number(index)`, `.gather(indices)` | stored numbers, layer after layer; one of them; those at some places |
+| `Values::{U8, I16, U16, F32, U32}`, `.stored_type()`, `.len()`, `.is_empty()`, `.stored_number(index)`, `.gather(indices)` | stored numbers, layer after layer; one of them; those at some places |
 | `Field::new(description, values)`, `.description()`, `.values()` | a field held whole, each layer in grid order |
 | `.value(layer, sample)` | a value, `None` for no data, panicking past its layers or samples |
 | `.block_values(BlockId)` | one block's values as the file stores them |

@@ -27,14 +27,16 @@ pub enum StoredType {
     I16,
     U16,
     F32,
+    U32,
 }
 
 impl StoredType {
-    const ALL: [StoredType; 4] = [
+    const ALL: [StoredType; 5] = [
         StoredType::U8,
         StoredType::I16,
         StoredType::U16,
         StoredType::F32,
+        StoredType::U32,
     ];
 
     pub fn size_bytes(self) -> usize {
@@ -42,6 +44,7 @@ impl StoredType {
             StoredType::U8 => size_of::<u8>(),
             StoredType::I16 => size_of::<i16>(),
             StoredType::U16 => size_of::<u16>(),
+            StoredType::U32 => size_of::<u32>(),
             StoredType::F32 => size_of::<f32>(),
         }
     }
@@ -52,6 +55,7 @@ impl StoredType {
             StoredType::U8 => (f64::from(u8::MIN), f64::from(u8::MAX)),
             StoredType::I16 => (f64::from(i16::MIN), f64::from(i16::MAX)),
             StoredType::U16 => (f64::from(u16::MIN), f64::from(u16::MAX)),
+            StoredType::U32 => (f64::from(u32::MIN), f64::from(u32::MAX)),
             StoredType::F32 => (f64::from(f32::MIN), f64::from(f32::MAX)),
         }
     }
@@ -356,6 +360,7 @@ pub enum Values {
     I16(Vec<i16>),
     U16(Vec<u16>),
     F32(Vec<f32>),
+    U32(Vec<u32>),
 }
 
 impl Values {
@@ -365,6 +370,7 @@ impl Values {
             StoredType::U8 => Values::U8(vec![0; len]),
             StoredType::I16 => Values::I16(vec![0; len]),
             StoredType::U16 => Values::U16(vec![0; len]),
+            StoredType::U32 => Values::U32(vec![0; len]),
             StoredType::F32 => Values::F32(vec![0.0; len]),
         }
     }
@@ -374,6 +380,7 @@ impl Values {
             Values::U8(_) => StoredType::U8,
             Values::I16(_) => StoredType::I16,
             Values::U16(_) => StoredType::U16,
+            Values::U32(_) => StoredType::U32,
             Values::F32(_) => StoredType::F32,
         }
     }
@@ -383,6 +390,7 @@ impl Values {
             Values::U8(values) => values.len(),
             Values::I16(values) => values.len(),
             Values::U16(values) => values.len(),
+            Values::U32(values) => values.len(),
             Values::F32(values) => values.len(),
         }
     }
@@ -397,6 +405,7 @@ impl Values {
             Values::U8(values) => f64::from(values[index]),
             Values::I16(values) => f64::from(values[index]),
             Values::U16(values) => f64::from(values[index]),
+            Values::U32(values) => f64::from(values[index]),
             Values::F32(values) => f64::from(values[index]),
         }
     }
@@ -407,6 +416,7 @@ impl Values {
             Values::U8(values) => Values::U8(indices.map(|index| values[index]).collect()),
             Values::I16(values) => Values::I16(indices.map(|index| values[index]).collect()),
             Values::U16(values) => Values::U16(indices.map(|index| values[index]).collect()),
+            Values::U32(values) => Values::U32(indices.map(|index| values[index]).collect()),
             Values::F32(values) => Values::F32(indices.map(|index| values[index]).collect()),
         }
     }
@@ -423,6 +433,7 @@ impl Values {
             (Values::U8(into), Values::U8(numbers)) => set(into, indices, numbers),
             (Values::I16(into), Values::I16(numbers)) => set(into, indices, numbers),
             (Values::U16(into), Values::U16(numbers)) => set(into, indices, numbers),
+            (Values::U32(into), Values::U32(numbers)) => set(into, indices, numbers),
             (Values::F32(into), Values::F32(numbers)) => set(into, indices, numbers),
             _ => panic!("values of two types"),
         }
@@ -443,6 +454,10 @@ impl Values {
                 .iter()
                 .flat_map(|value| value.to_le_bytes())
                 .collect(),
+            Values::U32(values) => values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect(),
         }
     }
 
@@ -451,6 +466,7 @@ impl Values {
             StoredType::U8 => Values::U8(bytes.to_vec()),
             StoredType::I16 => Values::I16(decode_numbers(bytes, i16::from_le_bytes)),
             StoredType::U16 => Values::U16(decode_numbers(bytes, u16::from_le_bytes)),
+            StoredType::U32 => Values::U32(decode_numbers(bytes, u32::from_le_bytes)),
             StoredType::F32 => Values::F32(decode_numbers(bytes, f32::from_le_bytes)),
         }
     }
