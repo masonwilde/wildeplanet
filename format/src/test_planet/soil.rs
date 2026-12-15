@@ -17,7 +17,7 @@
 
 use crate::biome::Biome;
 use crate::columns::{Stratum, Traits};
-use crate::material::{Event, Form, Material, Setting};
+use crate::material::{Event, Form, Material, MaterialFamily, Setting};
 use crate::test_planet::strain::UNSTRAINED;
 use crate::test_planet::{round_to_figures, round_to_step};
 
@@ -53,17 +53,23 @@ pub(super) fn depth_m(erosion_rate_m_per_my: f64) -> f64 {
     (depth_cm / CM_PER_M).min(MAX_FITTED_DEPTH_M)
 }
 
-/// The soil weathered from a rock: sandy from sandstone, clayey from limestone, between the
-/// two from granite, and plain loam from any other.
+/// The soil weathered from a rock, by the rock's family: sandy from the rocks made of quartz
+/// sand, a sandy loam from rock cooled at depth, clayey from lavas and from rock laid by
+/// water's chemistry or by life, silty from the other rocks of broken grains, and plain loam
+/// from rock remade by heat and from a rock not known.
 fn texture(rock: Option<Material>) -> Form {
-    if rock == Some(Material::SANDSTONE) {
-        Form::LoamySand
-    } else if rock == Some(Material::LIMESTONE) {
-        Form::ClayLoam
-    } else if rock == Some(Material::GRANITE) {
-        Form::SandyLoam
-    } else {
-        Form::Loam
+    let is_quartz_sand = [Material::SANDSTONE, Material::QUARTZITE, Material::CHERT]
+        .map(Some)
+        .contains(&rock);
+    if is_quartz_sand {
+        return Form::LoamySand;
+    }
+    match rock.map(Material::family) {
+        Some(MaterialFamily::Plutonic) => Form::SandyLoam,
+        Some(MaterialFamily::Volcanic) => Form::SiltyClayLoam,
+        Some(MaterialFamily::ChemicalOrOrganic) => Form::ClayLoam,
+        Some(MaterialFamily::Clastic) => Form::SiltLoam,
+        Some(MaterialFamily::Metamorphic | MaterialFamily::Water) | None => Form::Loam,
     }
 }
 

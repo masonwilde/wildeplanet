@@ -723,7 +723,7 @@ one start of the year`).
 
 ### `test_planet`
 
-A planet for testing readers: noise over a sea at 0, the same beds under every cell, worn, bent
+A planet for testing readers: noise over a sea at 0, the beds of one of six provinces under every cell, worn, bent
 and strained as the ground's shape says, with a soil only land has, under an orbit, with the
 climate the orbit and the ground give and the biome and root depth that climate grows.
 
@@ -786,15 +786,29 @@ are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
 
 **The columns.** Recorded traits: `stony`, `carbon` and `rust`.
 
+From the top down a column is a soil, on land where the wear leaves any, then what the wear
+left of its province's beds, then the province's basement, of thickness not known. A bed
+worn away whole is left out. Ground under 0 gets `salt water` on top by `cover_with_sea`.
+
 | Stratum | Material | Form | Thickness | Age | Setting | Event | Strain |
 |---|---|---|---|---|---|---|---|
-| soil, on land where the wear leaves any | that of the rock under it | by that rock, `sand` under a desert | by the wear, to 1.15 m | its thickness over the wearing rate | `land` | `nothing` | 0 |
-| | `sandstone` | `solid` | 800.0 m less what is worn off | 120.0 My | `shelf` | `nothing` | 0 |
-| | `limestone` | `solid` | 400.0 m less what is worn off past the sandstone | 200.0 My | `shallow sea` | the older strain's, 150.0 My | the older strain |
-| basement | `granite` | `solid` | not known | 2,500.0 My | `craton` | the older strain's, 150.0 My | the older strain |
+| soil | that of the rock under it | by that rock, `sand` under a desert | by the wear, to 1.15 m | its thickness over the wearing rate | `land` | `nothing` | 0 |
+| rock older than 150 My | the province's | `solid` | the bed's less what is worn off it | the bed's | the bed's | the older strain's, 150.0 My | the older strain |
+| rock of 150 My or younger | the province's | `solid` | the bed's less what is worn off it | the bed's | the bed's | `nothing` | 0 |
 
-A bed worn away whole is left out. Ground under 0 gets `salt water` on top by
-`cover_with_sea`.
+**The provinces.** Six, each a list written in `test_planet/province.rs`, from no history. A
+place lies in the province whose own noise is the highest there (fractal noise of 4 layers,
+2 lattice points across the radius), so provinces are about half a radius wide. Beds from the
+top down as material, metres, My, setting.
+
+| Province | Beds | Basement |
+|---|---|---|
+| platform | `sandstone` 800, 120, `shelf`. `limestone` 400, 200, `shallow sea` | `granite`, 2,500, `craton` |
+| lava plain | `basalt` 700, 60, `rift`. `tuff` 150, 65, `rift`. `conglomerate` 300, 230, `rift` | `gneiss`, 1,900, `craton` |
+| fold belt | `slate` 500, 380, `deep sea`. `quartzite` 200, 420, `shelf`. `schist` 900, 450, `wedge` | `migmatite`, 1,100, `craton` |
+| volcanic arc | `andesite` 600, 20, `arc`. `dacite` 250, 35, `arc`. `greywacke` 700, 170, `wedge` | `granodiorite`, 250, `arc` |
+| basin | `shale` 600, 90, `shallow sea`. `coal` 30, 300, `land`. `siltstone` 350, 305, `land`. `dolostone` 450, 350, `shallow sea` | `tonalite`, 2,700, `craton` |
+| ocean floor | `chert` 120, 160, `deep sea`. `basalt` 900, 170, `ridge`. `gabbro` 1,500, 172, `ridge` | `peridotite`, 175, `ridge` |
 
 **The soil.** Its depth is the one at which rock turns to soil as fast as the ground wears.
 Heimsath, Furbish and Dietrich 2005 (Geology 33 (12), 949–952), equation 2, fitted at Point
@@ -806,7 +820,7 @@ for ground wearing at `E` m/My.
 |---|---|---|
 | thickness | the wearing rate | the depth above, rounded to 0.01 m. No soil where it rounds to 0, which is ground wearing at 88 m/My or faster: the rock is bare. No deeper than 1.15 m, the deepest the paper finds on its ridges |
 | age | thickness, wearing rate | how long the wear takes to carry the thickness off, to 2 figures |
-| form | the rock under it | `loamy sand` on `sandstone`, `clay loam` on `limestone`, `sandy loam` on `granite`, `loam` on any other. Under `deserts and xeric shrublands` it is loose `sand` |
+| form | the rock under it | `loamy sand` on `sandstone`, `quartzite` and `chert`. Else by the rock's family: `sandy loam` on plutonic, `silty clay loam` on volcanic, `clay loam` on chemical or organic, `silt loam` on clastic, `loam` on metamorphic. Under `deserts and xeric shrublands` it is loose `sand` |
 | `stony` | the wearing rate | 3 × `E / 88`, rounded |
 | `carbon`, `rust` | the biome | the table below |
 
@@ -917,9 +931,9 @@ default layout.
 
 | Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes |
 |---|---|---|---|---|---|---|---|---|---|
-| 128 | 3,777,139 | 0.2 | 165,283 | 1,220,911 | 428,376 | 962,531 | 979,658 | 8,165 | 9,841 |
-| 1,024 | 41,294,673 | 1.0 | 8,113,192 | 24,631,574 | 6,332,927 | 962,531 | 979,658 | 110,697 | 138,960 |
-| 8,192 | 651,142,784 | 45.2 | 118,396,275 | 404,259,861 | 119,421,201 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
+| 128 | 4,062,452 | 0.2 | 165,283 | 1,367,271 | 567,328 | 962,531 | 979,658 | 8,165 | 9,841 |
+| 1,024 | 45,276,137 | 1.7 | 8,113,192 | 26,522,593 | 8,421,951 | 962,531 | 979,658 | 110,697 | 138,960 |
+| 8,192 | 722,916,585 | 86.9 | 118,396,275 | 429,869,298 | 165,544,409 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
 
 - Before the columns held wear, bend and strain, band 0 was 172,441 bytes at 128 a face and
   149,673,362 at 8,192, band 1 13,080 and 53,575,680, and the file at 8,192 was 330,214,125
@@ -929,6 +943,9 @@ default layout.
   638,719,401 bytes written in 40.5 s. Soil by wear and biome, and wear by height too, make
   it 2 % more and 4.7 s slower, the biome being worked out once more for each cell of the
   ground.
+- With one province the file at 8,192 was 651,142,784 bytes written in 45.2 s. Six provinces
+  make it 11 % more and 41.7 s slower: each cell reads six province noises of 4 layers, 24
+  more readings of the noise.
 - The climate is on 128 cells a face under every ground, so its two fields are the same
   bytes. Each is 2,359,296 bytes before deflation and packs to 41 % of that: at 128 a face
   the climate is 55 % of the file (worked out).
@@ -948,14 +965,15 @@ face, measured 2026-12-14. 48.8 % of its columns are land.
 | the plate's sharper bend, 1/m | −5.1e-7 | 5.4e-9 | 5.4e-7 |
 | the deepest rock's strain | −0.68 | −0.019 | 0.43 |
 
-- 31.2 % of the land has `sandstone` as its top rock, 37.9 % `limestone` and 30.9 %
-  `granite`. Over 15 My the sandstone's 800 m is gone where the land wears faster than
-  53 m/My and the limestone under it faster than 80 m/My (worked out).
+- 22 rocks lie at the top of the land. The most is `schist` on 20.9 % of it, then `basalt`
+  and `dolostone` on 8.1 % each. `peridotite` shows on under 0.05 % and `chert` on none: its
+  120 m are worn off all land, which has lost 240 m at least.
 - 250 m/My is the highest ground's, 3,660 m: valleys of 732 m (worked out from the law).
-- 23.0 % of the land is bare rock, wearing at 88 m/My or faster. The rest has `clay loam`
-  at its top on 25.8 % of the land, loose `sand` on 24.9 %, `loamy sand` on 20.0 % and
-  `sandy loam` on 6.2 %. The deepest soil, 1.00 m, is level ground's by the sea, wearing at
-  16 m/My (worked out: `ln(88 / 16) / 0.017` is 100 cm).
+- 23.0 % of the land is bare rock, wearing at 88 m/My or faster. The rest has loose `sand`
+  at its top on 24.9 % of the land, `loam` on 12.8 %, `silt loam` on 11.1 %, `clay loam` on
+  10.5 %, `silty clay loam` on 8.0 %, `loamy sand` on 6.3 % and `sandy loam` on 3.4 %. The
+  deepest soil, 1.00 m, is level ground's by the sea, wearing at 16 m/My (worked out:
+  `ln(88 / 16) / 0.017` is 100 cm).
 - 67.5 % of the soil and loose ground is rusted and 8.8 % is richest in carbon.
 - The widest layer, 167 km in wavelength, sags the plate by 2.9 % of a floating column's
   sinking, so the bend is that of a sag of about 340 m (worked out), where a plate 25 km
