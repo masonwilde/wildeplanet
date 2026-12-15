@@ -5,6 +5,7 @@ use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::field::Field;
 use wildeplanet_format::planet_ground::PlanetGround;
+use wildeplanet_format::rivers::{RiverPoint, Rivers};
 
 use crate::layer::Layer;
 
@@ -22,9 +23,32 @@ pub struct Globe {
     /// One for a cell whose column has water on top and nought for any other, in grid order.
     pub is_under_water: Vec<u8>,
     pub layers: Vec<Layer>,
+    /// The planet's rivers as lines to draw: [`RIVER_LINE_END_NUMBERS`] numbers for each end
+    /// of each line, a line for every two points that follow one another along a reach.
+    pub river_line_ends: Vec<f32>,
 }
 
+/// The numbers a river line's end takes: its direction, its bed's height in metres and its flow
+/// in cubic metres a second.
+pub const RIVER_LINE_END_NUMBERS: usize = 5;
+
 impl Globe {
+    /// The globe with the planet's rivers drawn on it.
+    pub fn with_rivers(mut self, rivers: &Rivers) -> Globe {
+        let end = |point: &RiverPoint| {
+            let [x, y, z] = point.direction;
+            [x, y, z, point.bed_elevation_m, point.flow_m3_per_s]
+        };
+        self.river_line_ends = rivers
+            .reaches
+            .iter()
+            .flat_map(|reach| reach.points.windows(2))
+            .flat_map(|line| [end(&line[0]), end(&line[1])])
+            .flatten()
+            .collect();
+        self
+    }
+
     /// A globe of a planet's ground and fields on a grid of `cells_per_side`, or of the
     /// ground's own width where that is less. A layer nothing in the planet knows is left out.
     pub fn new(ground: &PlanetGround, fields: &[Field], cells_per_side: u32) -> Globe {
@@ -51,6 +75,7 @@ impl Globe {
                 .map(|column| u8::from(column.water_strata_count() > 0))
                 .collect(),
             layers,
+            river_line_ends: Vec::new(),
         }
     }
 }

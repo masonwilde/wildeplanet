@@ -17,6 +17,8 @@ use wildeplanet_format::field::Field;
 use wildeplanet_format::planet::{PlanetReader, SectionKind};
 use wildeplanet_format::planet_ground::PlanetGround;
 
+use wildeplanet_format::rivers::Rivers;
+
 use crate::globe::Globe;
 
 /// Writes a page showing a planet as a globe to spin and zoom.
@@ -32,7 +34,8 @@ struct Args {
     cells: u32,
 }
 
-fn fields(path: &PathBuf) -> io::Result<Vec<Field>> {
+/// Every field a planet file holds, and its rivers, none of them for a file with none.
+fn fields_and_rivers(path: &PathBuf) -> io::Result<(Vec<Field>, Rivers)> {
     let mut planet = PlanetReader::open(BufReader::new(fs::File::open(path)?))?;
     let names: Vec<String> = planet
         .entries()
@@ -44,7 +47,7 @@ fn fields(path: &PathBuf) -> io::Result<Vec<Field>> {
     for name in names {
         fields.extend(planet.read_field(&name)?);
     }
-    Ok(fields)
+    Ok((fields, planet.rivers()?.unwrap_or_default()))
 }
 
 fn main() -> io::Result<()> {
@@ -53,7 +56,8 @@ fn main() -> io::Result<()> {
         .out
         .unwrap_or_else(|| args.planet.with_extension("html"));
     let ground = PlanetGround::read(BufReader::new(fs::File::open(&args.planet)?))?;
-    let globe = Globe::new(&ground, &fields(&args.planet)?, args.cells);
+    let (fields, rivers) = fields_and_rivers(&args.planet)?;
+    let globe = Globe::new(&ground, &fields, args.cells).with_rivers(&rivers);
     let page = page::page(&ground.header, &globe)?;
     fs::write(&out, &page)?;
     println!(

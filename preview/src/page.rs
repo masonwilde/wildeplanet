@@ -2,8 +2,8 @@
 //!
 //! The page holds a list of what it was given, as JSON, and the numbers themselves, deflated
 //! and written as base64: the solid ground's corner heights and then the surface's, each an
-//! `i16` in little-endian order, a byte a cell saying where water lies, and a byte a cell for
-//! every layer in the list's order.
+//! `i16` in little-endian order, a byte a cell saying where water lies, a byte a cell for
+//! every layer in the list's order, and the river lines' ends, each five `f32`.
 
 use std::io::{self, Write};
 
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use wildeplanet_format::cube::Face;
 use wildeplanet_format::planet::Header;
 
-use crate::globe::Globe;
+use crate::globe::{Globe, RIVER_LINE_END_NUMBERS};
 use crate::layer::{Layer, Scale};
 
 const TEMPLATE: &str = include_str!("globe_page.html");
@@ -60,6 +60,7 @@ fn list(header: &Header, globe: &Globe) -> Value {
         "cells_per_side": globe.grid.cells_per_side(),
         "faces": faces,
         "layers": globe.layers.iter().map(layer_entry).collect::<Vec<_>>(),
+        "river_line_end_count": globe.river_line_ends.len() / RIVER_LINE_END_NUMBERS,
     })
 }
 
@@ -75,6 +76,12 @@ fn numbers(globe: &Globe) -> Vec<u8> {
     for layer in &globe.layers {
         numbers.extend(&layer.steps);
     }
+    numbers.extend(
+        globe
+            .river_line_ends
+            .iter()
+            .flat_map(|number| number.to_le_bytes()),
+    );
     numbers
 }
 
@@ -97,6 +104,7 @@ mod tests {
     use flate2::read::ZlibDecoder;
     use wildeplanet_format::cube::CubeGrid;
     use wildeplanet_format::orbit::Orbit;
+    use wildeplanet_format::rivers::{Reach, RiverPoint, Rivers};
     use wildeplanet_format::test_planet;
 
     use super::*;
@@ -111,7 +119,18 @@ mod tests {
     fn globe_and_page(name: &str) -> (Globe, String) {
         let ground =
             test_planet::planet(name, 1, 166_886, CubeGrid::new(8), &Orbit::EARTH).unwrap();
-        let globe = Globe::new(&ground, &[], 8);
+        let point = |x: f32, bed_elevation_m: f32| RiverPoint {
+            direction: [x, 0.0, 1.0],
+            bed_elevation_m,
+            flow_m3_per_s: 2.0,
+        };
+        let rivers = Rivers {
+            reaches: vec![Reach {
+                points: vec![point(0.2, 90.0), point(0.1, 40.0), point(0.0, 0.0)],
+                downstream: None,
+            }],
+        };
+        let globe = Globe::new(&ground, &[], 8).with_rivers(&rivers);
         let page = page(&ground.header, &globe).unwrap();
         (globe, page)
     }
@@ -150,10 +169,13 @@ mod tests {
             .unwrap();
         let heights_len = 2 * size_of::<i16>() * corner_count(globe.grid);
         let cells = globe.grid.sample_count();
-        assert_eq!(
-            inflated.len(),
-            heights_len + cells * (1 + globe.layers.len())
-        );
+        let two_lines_of_two_ends = 4;
+        assert_eq!(list["river_line_end_count"], two_lines_of_two_ends);
+        let rivers_len = two_lines_of_two_ends * RIVER_LINE_END_NUMBERS * size_of::<f32>();
+        let layers_end = heights_len + cells * (1 + globe.layers.len());
+        assert_eq!(inflated.len(), layers_end + rivers_len);
+        let first_bed_m = &inflated[layers_end + 3 * size_of::<f32>()..][..size_of::<f32>()];
+        assert_eq!(first_bed_m, 90f32.to_le_bytes());
         assert_eq!(
             inflated[..size_of::<i16>()],
             globe.solid_corner_heights_m[0].to_le_bytes()
@@ -162,7 +184,7 @@ mod tests {
             inflated[heights_len..heights_len + cells],
             globe.is_under_water
         );
-        let last_layer = &inflated[inflated.len() - cells..];
+        let last_layer = &inflated[layers_end - cells..layers_end];
         assert_eq!(last_layer, globe.layers.last().unwrap().steps);
     }
 

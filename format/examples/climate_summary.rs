@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 use std::fs;
 use std::io::{self, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Parser;
+use glam::DVec3;
 use wildeplanet_format::biome::{self, BiomeNumbers};
 use wildeplanet_format::climate::koppen::{self, Class, Group};
 use wildeplanet_format::climate::{YEAR_PART_COUNT, rain, temperature};
@@ -18,6 +19,7 @@ use wildeplanet_format::field::Field;
 use wildeplanet_format::ground::GroundReader;
 use wildeplanet_format::planet::PlanetReader;
 use wildeplanet_format::planet_ground::PlanetGround;
+use wildeplanet_format::rivers::{RiverPoint, Rivers};
 use wildeplanet_format::root_depth;
 
 /// How many degrees of latitude a printed belt covers.
@@ -159,9 +161,51 @@ fn print_vegetation(biome_field: &Field, root_depth_field: Option<&Field>) {
     }
 }
 
-/// Prints how much of the planet is land and how high it stands, the ground held whole.
-fn print_ground(path: &Path) -> io::Result<()> {
-    let ground = PlanetGround::read(BufReader::new(fs::File::open(path)?))?;
+/// Prints how many rivers there are, how long, how much the greatest carries and, where the
+/// ground is held, how far under it their beds are cut.
+fn print_rivers(rivers: &Rivers, radius_m: f64, ground: Option<&PlanetGround>) {
+    let direction = |point: &RiverPoint| DVec3::from(point.direction.map(f64::from));
+    let (mut length_m, mut greatest_flow, mut deepest_cut_m) = (0.0, 0f32, 0f32);
+    let mut cut_m = Mean::default();
+    for reach in &rivers.reaches {
+        for pair in reach.points.windows(2) {
+            length_m += radius_m * direction(&pair[0]).angle_between(direction(&pair[1]));
+        }
+        for point in &reach.points {
+            greatest_flow = greatest_flow.max(point.flow_m3_per_s);
+            let Some(ground) = ground else { continue };
+            let (face, row, column) = ground.grid().sample_containing(direction(point));
+            let ground_m = ground.solid_elevation_m(ground.grid().sample_index(face, row, column));
+            if ground_m >= 0.0 {
+                let here_m = (ground_m - point.bed_elevation_m).max(0.0);
+                cut_m.add(f64::from(here_m), 1.0);
+                deepest_cut_m = deepest_cut_m.max(here_m);
+            }
+        }
+    }
+    let mouths = rivers
+        .reaches
+        .iter()
+        .filter(|reach| reach.downstream.is_none());
+    println!(
+        "rivers: {} reaches of {} points, {} mouths, {:.0} km in all, the greatest carrying {:.1} m³/s",
+        rivers.reaches.len(),
+        rivers.point_count(),
+        mouths.count(),
+        length_m / 1_000.0,
+        greatest_flow
+    );
+    if ground.is_some() && cut_m.weight > 0.0 {
+        println!(
+            "  beds cut under the ground: {:.0} m on average, {:.0} m at the deepest",
+            cut_m.value(),
+            deepest_cut_m
+        );
+    }
+}
+
+/// Prints how much of the planet is land and how high it stands.
+fn print_ground(ground: &PlanetGround) {
     let (mut land, mut whole) = (Mean::default(), 0.0);
     for (sample, _, solid_angle) in cells(ground.grid()) {
         whole += solid_angle;
@@ -175,7 +219,6 @@ fn print_ground(path: &Path) -> io::Result<()> {
         100.0 * land.weight / whole,
         land.value()
     );
-    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -186,8 +229,16 @@ fn main() -> io::Result<()> {
         .blocks
         .grid
         .cells_per_side();
-    if ground_cells_per_side <= MAX_WHOLE_GROUND_CELLS_PER_SIDE {
-        print_ground(&path)?;
+    let ground = (ground_cells_per_side <= MAX_WHOLE_GROUND_CELLS_PER_SIDE)
+        .then(|| PlanetGround::read(BufReader::new(fs::File::open(&path)?)))
+        .transpose()?;
+    if let Some(ground) = &ground {
+        print_ground(ground);
+    }
+    let radius_m = f64::from(planet.header.radius_m);
+    match planet.rivers()? {
+        Some(rivers) => print_rivers(&rivers, radius_m, ground.as_ref()),
+        None => println!("no rivers"),
     }
     match planet.orbit()? {
         Some(orbit) => println!(

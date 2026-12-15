@@ -19,5 +19,6 @@ mod pieces;
 pub mod planet;
 pub mod planet_ground;
 pub mod read_at;
+pub mod rivers;
 pub mod root_depth;
 pub mod test_planet;

@@ -45,7 +45,7 @@ cells.
 | Part | Bytes |
 |---|---|
 | name | text |
-| kind: 1 field, 2 ground, 3 orbit, any other number a `SectionKind::Other` | `u8` |
+| kind: 1 field, 2 ground, 3 orbit, 4 rivers, any other number a `SectionKind::Other` | `u8` |
 | where the section starts in the file | `u64` |
 | its length in the file | `u64` |
 | its length inflated | `u64` |
@@ -304,6 +304,51 @@ have none. Its description:
 | a description longer than the three numbers | `an orbit holds more than its three numbers` |
 | a section named `orbit` of another kind | `a section named orbit that is no orbit` |
 
+## The rivers
+
+One section named `rivers` (`rivers::SECTION_NAME`), kind 4, in one deflated piece. A file may
+have none. Where the planet's rivers run, as reaches: lines of points from upstream down, each
+reach flowing into at most one other, so the rivers are trees with their roots at the mouths.
+
+Its description:
+
+| Part | Bytes |
+|---|---|
+| reaches | `u32` |
+| points in all | `u32` |
+
+Its bytes, inflated:
+
+| Part | Bytes |
+|---|---|
+| reaches | `u32` |
+| then for each reach: its points | `u32` |
+| the reach it flows into, by its place in the list, `u32::MAX` for none | `u32` |
+| then for each point: direction from the planet's middle, unit length | 3 × `f32` |
+| bed elevation, metres from sea level | `f32` |
+| flow, m³/s, the year's mean | `f32` |
+
+- A reach that flows into none ends at a mouth, or wherever its water goes no further.
+- A reach ends at the very point the reach it flows into begins with, bit for bit. Several
+  reaches may flow into one: a confluence is where a reach begins.
+- A bed is the river's own, and may lie under the ground's `solid_elevation_m` where the river
+  runs in a valley narrower than a cell.
+- Points are as far apart as their writer chose. Nothing ties them to the ground's grid.
+
+**Refused, by the writer and on reading:**
+
+| Refused | Error text |
+|---|---|
+| a reach of fewer than two points | `a reach of fewer than two points` |
+| a direction, bed or flow that is not a number, or a flow under 0 | `a river point that could not be` |
+| a bed higher than the point upstream of it in its reach | `a river's bed rises downstream` |
+| a reach flowing into a place past the list's end | `a reach flows into one there is not` |
+| a reach whose last point is not the first of the one it flows into | `a reach does not end where the one it flows into begins` |
+| reaches flowing into each other in a ring | `reaches that flow round in a ring` |
+| counts in the description that are not the section's | `rivers that are not what their description counts` |
+| bytes short of or past what the counts say | `rivers that are not as long as they say`, `rivers hold more than the reaches they count` |
+| a section named `rivers` of another kind | `a section named rivers that is no rivers` |
+
 ## The fields this crate names
 
 No field is required. Each of these has a module giving its name, its description on a grid and
@@ -436,6 +481,7 @@ re-exported at the crate root.
 | `material` | the lists |
 | `field` | the field section |
 | `orbit` | the orbit section and `Orbit` |
+| `rivers` | the rivers section and `Rivers` |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
 | `root_depth` | the `root_depth` field |
@@ -479,7 +525,7 @@ re-exported at the crate root.
 | `MAGIC`, `VERSION` | the file's first 8 bytes; 2 |
 | `read_version(impl Read)` | the version a file says |
 | `Header { name, seed, radius_m }` | what precedes the sections |
-| `SectionKind::{Field, Ground, Orbit, Other(u8)}` | a section's kind |
+| `SectionKind::{Field, Ground, Orbit, Rivers, Other(u8)}` | a section's kind |
 | `DirectoryEntry { name, kind, inflated_len, deflated_len }` | a section as listed |
 | `PlanetWriter::begin(to, &Header)` | starts a file |
 | `.write_field(&Field)` | writes a field held whole |
@@ -658,6 +704,19 @@ where each block lies. Every read is through `&self`.
 | `PlanetWriter::write_orbit(&Orbit)` | writes the section, refusing a second |
 | `PlanetReader::orbit()`, `Orbit::read_at(&impl ReadAt)` | the file's orbit, `None` where it has none |
 
+### `rivers`
+
+| Item | Does |
+|---|---|
+| `SECTION_NAME` | `rivers` |
+| `RiverPoint { direction, bed_elevation_m, flow_m3_per_s }` | a place on a river |
+| `Reach { points, downstream }` | a line of points from upstream down, and the place in the list of the reach it flows into |
+| `Rivers { reaches }` | every reach |
+| `.point_count()` | the points of every reach summed |
+| `.validate()` | refuses what the file refuses |
+| `PlanetWriter::write_rivers(&Rivers)` | writes the section |
+| `PlanetReader::rivers()` | the file's rivers, `None` where it has none |
+
 ### `climate`
 
 | Item | Gives |
@@ -732,7 +791,8 @@ climate the orbit and the ground give and the biome and root depth that climate 
 | `column(direction, seed, radius_m, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
-| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
+| `rivers(seed, radius_m, &Climate, ground_grid)` | the planet's `Rivers`, below |
+| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the rivers, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
 | `.years(direction, elevation_m)` | the `koppen::Year` on ground that high and the one at sea level under it |
@@ -742,6 +802,23 @@ climate the orbit and the ground give and the biome and root depth that climate 
 
 `write` and `Climate::new` refuse an orbit the file refuses and a year of fewer than 10 days
 (`a year too few days long for a climate`).
+
+**The rivers**, worked out on a grid of `ROUTING_CELLS_PER_SIDE` (512) cells a face or the
+ground's if narrower, so a wider ground has the same rivers.
+
+- Each land cell drains to one of its 8 neighbours (7 at a cube corner), found by flooding
+  inward from the sea, lowest ground first (priority flood). Every land cell reaches the sea.
+  There are no lakes.
+- A cell's flow is the rain on it and on every cell draining through it: the year's mean rain
+  × the cell's area × `RUNOFF_FRACTION` (0.5, a guess).
+- A cell is on a river where its flow is `MIN_RIVER_FLOW_M3_PER_S` (1.0) or more. The knob
+  sets how many rivers there are.
+- A bed starts at the cell's solid elevation and is cut down to the lowest bed upstream of it,
+  so a river leaving a hollow runs through its rim in a gorge.
+- A reach begins at a river's head and at each confluence, and has a point at each cell's
+  middle. A river's last point is the sea cell it reaches, its bed at 0.
+- Across ground the flood levelled, a river runs straight along the grid's rows, columns and
+  diagonals.
 
 **The climate**, each step reading only those before it. Distances in the belts and the rain
 are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
@@ -888,7 +965,8 @@ whole file. `--seed <n>` (1), `--radius-m <m>` (166886), `--cells <n>` (8192).
 **`climate_summary <planet.wp>`** prints a planet's climate for reading by eye: its orbit, the
 land's share and mean height of a ground up to 1,024 cells a face, the mean temperature and rain
 of the planet and of each 15° of latitude, the share of the climate grid in each Köppen group,
-and the land's share in each biome with its mean root depth.
+the land's share in each biome with its mean root depth, and its rivers: reaches, points,
+mouths, length in all, the greatest flow, and how far the beds lie under the ground.
 
 **`column_summary <planet.wp>`** prints what a planet's columns say for reading by eye: the
 land's share, the least, mean and most of the land's wearing rate and thickness worn off, the
@@ -926,14 +1004,19 @@ to full depth.
 
 ### Test planet files
 
-Measured 2026-12-14 on 32 threads with `test_planet`, seed 1, radius 166,886 m, Earth's orbit,
+Measured 2026-12-15 on 32 threads with `test_planet`, seed 1, radius 166,886 m, Earth's orbit,
 default layout.
 
-| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes |
-|---|---|---|---|---|---|---|---|---|---|
-| 128 | 4,062,452 | 0.2 | 165,283 | 1,367,271 | 567,328 | 962,531 | 979,658 | 8,165 | 9,841 |
-| 1,024 | 45,276,137 | 1.7 | 8,113,192 | 26,522,593 | 8,421,951 | 962,531 | 979,658 | 110,697 | 138,960 |
-| 8,192 | 722,916,585 | 86.9 | 118,396,275 | 429,869,298 | 165,544,409 | 962,531 | 979,658 | 2,715,498 | 3,451,074 |
+| Cells a face | File, bytes | Written in, s | Surface, bytes | Band 0, bytes | Band 1, bytes | `temperature`, bytes | `rain`, bytes | `biome`, bytes | `root_depth`, bytes | `rivers`, bytes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 128 | 4,109,445 | 0.2 | 165,283 | 1,367,271 | 567,328 | 962,531 | 979,658 | 8,165 | 9,841 | 46,965 |
+| 1,024 | 45,424,550 | 1.8 | 8,113,192 | 26,522,593 | 8,421,951 | 962,531 | 979,658 | 110,697 | 138,960 | 148,382 |
+| 8,192 | 723,064,989 | 92.6 | 118,396,275 | 429,869,298 | 165,544,409 | 962,531 | 979,658 | 2,715,498 | 3,451,074 | 148,382 |
+
+- The rivers are the same bytes at 1,024 and 8,192 a face, both being routed at 512. At 1,024
+  they are 369 reaches of 8,900 points to 184 mouths, 5,126 km in all, the greatest carrying
+  50.0 m³/s, their beds 20 m under the ground on average and 566 m at the deepest gorge.
+  Without them the file at 8,192 was 722,916,585 bytes written in 86.9 s.
 
 - Before the columns held wear, bend and strain, band 0 was 172,441 bytes at 128 a face and
   149,673,362 at 8,192, band 1 13,080 and 53,575,680, and the file at 8,192 was 330,214,125

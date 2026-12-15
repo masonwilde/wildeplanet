@@ -24,11 +24,14 @@ The planet's ground is held whole (`PlanetGround`), so planets up to about 1,024
 - **Relief raised**: ×1, true scale, to ×20.
 - **Water**: on, the top of each column is drawn and cells under water are blue. Off, the solid
   ground is drawn.
+- **Rivers**: shown only where the planet has a `rivers` section. A line along every reach at
+  its bed's height, drawn over the ground on the side facing the viewer, brighter the more it
+  carries: the square root of its flow over the planet's greatest.
 - **Colour by**: `height`, then every layer the planet knows.
 - The legend gives a measure's least and most on this planet and its unit, or the kinds' names.
   A signed measure's ends are the same distance either side of nought.
 - A cell whose value is not known is grey.
-- `page.html#layer=<name>&raise=<n>&water=0` opens the page so.
+- `page.html#layer=<name>&raise=<n>&water=0&rivers=0` opens the page so.
 
 ### Layers
 
@@ -56,15 +59,15 @@ most. A layer of kinds names those met, up to 254.
 
 | Element | Holds |
 |---|---|
-| `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
-| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 under water; a byte a cell for each layer in the list's order |
+| `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `river_line_end_count`, `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
+| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 under water; a byte a cell for each layer in the list's order; then the river line ends, two to a line, each five `f32` little-endian: direction, bed elevation in metres, flow in m³/s |
 
 Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a row.
 
 ### Measured
 
-2026-12-14, test planet of radius 166,886 m, seed 1, 1,024 cells a face, drawn at 512: the page
-is 7,449,706 bytes with 14 layers.
+2026-12-15, test planet of radius 166,886 m, seed 1, 1,024 cells a face, drawn at 512: the page
+is 7,659,458 bytes with 14 layers and the lines of 369 reaches.
 
 ### Loose
 

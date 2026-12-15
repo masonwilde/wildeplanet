@@ -11,6 +11,7 @@ mod bend;
 pub mod climate;
 mod province;
 mod relief;
+mod river_routing;
 mod soil;
 mod strain;
 mod wear;
@@ -23,6 +24,7 @@ use self::climate::Climate;
 use self::province::PROVINCES;
 use self::relief::Layer;
 pub use self::relief::solid_elevation_m;
+pub use self::river_routing::rivers;
 use self::strain::BROAD_LAYER_COUNT;
 use crate::biome::{self, Biome};
 use crate::blocks::{BlockId, BlockLayout};
@@ -198,6 +200,7 @@ pub fn write(
     let block_layout = layout.blocks;
     let mut writer = PlanetWriter::begin(to, &header)?;
     writer.write_orbit(orbit)?;
+    writer.write_rivers(&rivers(seed, radius_m, &climate, grid))?;
     let mut ground = writer.begin_ground(layout)?;
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         for (direction, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
