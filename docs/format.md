@@ -317,6 +317,50 @@ have none. Its description:
 | a description longer than the three numbers | `an orbit holds more than its three numbers` |
 | a section named `orbit` of another kind | `a section named orbit that is no orbit` |
 
+## Curves
+
+A line finer than the ground's cells is a curve through points, each a direction from the
+planet's middle. `curve::place_between(before, from, to, after, share)` is the place a share
+of the way from `from` to `to`, on the curve through four points one after another. It is the
+centripetal Catmull-Rom curve on the points as vectors, made unit length:
+
+```
+knot_before = 0
+knot_from   = knot_before + |from − before|^0.5
+knot_to     = knot_from   + |to − from|^0.5
+knot_after  = knot_to     + |after − to|^0.5
+at          = knot_from + share × (knot_to − knot_from)
+
+between(low, high, one, other) = ((high − at) × one + (at − low) × other) ÷ (high − low)
+
+first  = between(knot_before, knot_from, before, from)
+second = between(knot_from,   knot_to,   from,   to)
+third  = between(knot_to,     knot_after, to,    after)
+early  = between(knot_before, knot_to,   first,  second)
+late   = between(knot_from,   knot_after, second, third)
+place  = between(knot_from,   knot_to,   early,  late), made unit length
+```
+
+- Worked in `f64`. The place at share 0 is `from` and at share 1 is `to`.
+- `from` and `to` are two places. A `before` at `from`, or an `after` at `to`, is taken as
+  the mirrored point below.
+- Where there is no point before an end, it is the end's neighbour mirrored through the
+  end: `2 × end − neighbour` (`curve::mirrored_through`).
+- Points on one great circle give a curve on it. The curve does not turn back between two
+  near points with far neighbours, which the curve of evenly spaced knots does (tested).
+
+`curve::Curve` is a run of such points, open or closed back onto its first, with segment
+`n` from point `n` to the next. A closed curve takes the points before and after round the
+ring, an open one the mirrored points.
+
+| Refused by `Curve::new` | Error text |
+|---|---|
+| fewer than 2 points, or than 3 closed | `a curve through too few points` |
+| a direction of no length | `a curve's point with no direction` |
+| two points one after the other at one place, a closed curve's last and first among them | `a curve through one place twice running` |
+
+No section holds a `Curve` yet.
+
 ## The rivers
 
 One section named `rivers` (`rivers::SECTION_NAME`), kind 4, in one deflated piece. A file may
@@ -488,6 +532,7 @@ re-exported at the crate root.
 | Module | Holds |
 |---|---|
 | `cube` | `Face`, `CubeGrid` |
+| `curve` | `Curve`, a line through points on the sphere |
 | `blocks` | how a grid is cut into blocks: `BlockLayout`, `BlockId`, `Tile` |
 | `planet` | the container: `PlanetWriter`, `PlanetReader` |
 | `ground` | the ground section: layout, reading, writing |
@@ -518,6 +563,16 @@ re-exported at the crate root.
 | `.cell_solid_angle(row, column)`, `.coordinate_angle_rad(coordinate)` | a cell's solid angle; a coordinate's angle from the face's middle |
 | `.wrapped_sample(face, row: i64, column: i64)` | the stored `(face, row, column)` at a place that may run off the face |
 | `.samples_meeting_at_corner(face, row, column)` | the sample indices of the cells meeting at a cell corner, rising: four, or three at a corner of the cube, the same from every face |
+
+### `curve`
+
+| Item | Gives |
+|---|---|
+| `place_between(before, from, to, after, share)` | a place on the curve through four points, a unit `DVec3` |
+| `mirrored_through(end, neighbour)` | the point taken to lie before an open curve's end |
+| `Curve::new(&[DVec3], is_closed)` | a curve through directions, made unit length |
+| `.points()`, `.is_closed()`, `.segment_count()` | its points; whether it closes; its stretches between points, one more closed than open |
+| `.place_at(segment, share)` | a place on a segment. Panics for a segment past the curve |
 
 ### `blocks`
 

@@ -9,6 +9,7 @@ mod bytes;
 pub mod climate;
 pub mod columns;
 pub mod cube;
+pub mod curve;
 mod deflate;
 pub mod field;
 pub mod ground;
