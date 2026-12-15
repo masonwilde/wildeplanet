@@ -125,6 +125,8 @@ section's start plus the file lengths of the pieces before it.
 | `elevation_m`: the column's top in metres over 0, the water's or ice's top where there is any | N × `i16` |
 | `water_depth_m`: water and ice on the solid ground, whole metres, 0 on bare ground | N × `u16` |
 
+- A cell's elevation and each of its strata's thicknesses are means over the cell by area,
+  not the values at its middle. The test planet writes the middle's.
 - Solid elevation is `elevation_m` − `water_depth_m` (`Surface::solid_elevation_m`, `i32`).
 - The writer works out `water_depth_m` from the column's top water strata, rounded and held to
   0 ..= 65,535. The strata hold the true depth.
@@ -503,6 +505,7 @@ re-exported at the crate root.
 | `.sample_containing(dir)` | the `(face, row, column)` of the cell a direction falls in |
 | `.cell_solid_angle(row, column)`, `.coordinate_angle_rad(coordinate)` | a cell's solid angle; a coordinate's angle from the face's middle |
 | `.wrapped_sample(face, row: i64, column: i64)` | the stored `(face, row, column)` at a place that may run off the face |
+| `.samples_meeting_at_corner(face, row, column)` | the sample indices of the cells meeting at a cell corner, rising: four, or three at a corner of the cube, the same from every face |
 
 ### `blocks`
 

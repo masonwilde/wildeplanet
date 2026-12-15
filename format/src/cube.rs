@@ -302,6 +302,29 @@ impl CubeGrid {
         (neighbour, row, column)
     }
 
+    /// The samples whose cells meet at a corner of a face's cells, by `sample_index` in rising
+    /// order: four, or three at a corner of the cube. A face has one more corner each way than
+    /// it has cells, corner `(row, column)` being the least corner of cell `(row, column)`.
+    /// Every face that reaches a corner lists the same samples in the same order.
+    pub fn samples_meeting_at_corner(self, face: Face, row: u32, column: u32) -> Vec<usize> {
+        let (row, column) = (i64::from(row), i64::from(column));
+        let mut meeting: Vec<usize> = [
+            (row - 1, column - 1),
+            (row - 1, column),
+            (row, column - 1),
+            (row, column),
+        ]
+        .into_iter()
+        .map(|(row, column)| {
+            let (face, row, column) = self.wrapped_sample(face, row, column);
+            self.sample_index(face, row, column)
+        })
+        .collect();
+        meeting.sort_unstable();
+        meeting.dedup();
+        meeting
+    }
+
     /// The cell a face coordinate falls in, the last cell for a coordinate on the face's far
     /// edge.
     fn cell_index(self, coordinate: f64) -> u32 {
@@ -505,6 +528,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_face_reaching_a_corner_lists_the_same_cells_three_at_a_cube_corner_and_else_four() {
+        use std::collections::HashMap;
+        let n = GRID.cells_per_side();
+        let mut meeting_by_place: HashMap<[i64; 3], Vec<Vec<usize>>> = HashMap::new();
+        for face in Face::ALL {
+            for row in 0..=n {
+                for column in 0..=n {
+                    let place = GRID.direction_at(face, f64::from(column), f64::from(row));
+                    let key = place.to_array().map(|part| (part * 1.0e6).round() as i64);
+                    meeting_by_place
+                        .entry(key)
+                        .or_default()
+                        .push(GRID.samples_meeting_at_corner(face, row, column));
+                }
+            }
+        }
+        let mut cube_corners = 0;
+        for lists in meeting_by_place.values() {
+            assert!(lists.iter().all(|list| list == &lists[0]), "{lists:?}");
+            let on_cube_corner = lists.len() == 3;
+            cube_corners += usize::from(on_cube_corner);
+            assert_eq!(lists[0].len(), if on_cube_corner { 3 } else { 4 });
+        }
+        assert_eq!(cube_corners, 8);
     }
 
     #[test]

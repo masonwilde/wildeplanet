@@ -109,25 +109,12 @@ pub fn corner_count(grid: CubeGrid) -> usize {
 /// corner each way than it has cells. Two faces give the corners of the edge they share the
 /// same heights, so the ground drawn from them has no cracks.
 pub fn corner_heights_m(grid: CubeGrid, cell_heights_m: &[f32]) -> Vec<i16> {
-    let side = i64::from(grid.cells_per_side());
+    let side = grid.cells_per_side();
     let mut heights_m = Vec::with_capacity(corner_count(grid));
     for face in Face::ALL {
         for row in 0..=side {
             for column in 0..=side {
-                let mut meeting: Vec<usize> = [
-                    (row - 1, column - 1),
-                    (row - 1, column),
-                    (row, column - 1),
-                    (row, column),
-                ]
-                .into_iter()
-                .map(|(row, column)| {
-                    let (face, row, column) = grid.wrapped_sample(face, row, column);
-                    grid.sample_index(face, row, column)
-                })
-                .collect();
-                meeting.sort_unstable();
-                meeting.dedup();
+                let meeting = grid.samples_meeting_at_corner(face, row, column);
                 let sum_m: f64 = meeting
                     .iter()
                     .map(|&cell| f64::from(cell_heights_m[cell]))
