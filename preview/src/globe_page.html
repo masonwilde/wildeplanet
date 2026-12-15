@@ -83,7 +83,7 @@
     <input id="raise" type="range" min="1" max="20" step="1" value="1">
   </label>
   <label class="box"><input id="water" type="checkbox" checked> Water</label>
-  <label class="box" id="watercourses-label"><input id="watercourses" type="checkbox" checked> Watercourses</label>
+  <label class="box" id="watercourses-label"><input id="watercourses" type="checkbox" checked> Rivers and lakes</label>
   <div id="legend"></div>
   <p id="help">Drag to spin. Scroll to zoom.</p>
   <p id="problem" hidden></p>
@@ -208,11 +208,14 @@ uniform mat3 spin;
 uniform mat4 view_projection;
 
 out float strength;
+out float is_outline;
 out float ahead_of_horizon;
 
 void main() {
   vec3 place = spin * (normalize(direction) * (1.0 + bed_m * raise_per_m));
-  strength = sqrt(flow / max(greatest_flow, 1e-6));
+  // A line of a body's outline has a flow under nought, a reach's its own flow.
+  is_outline = float(flow < 0.0);
+  strength = sqrt(max(flow, 0.0) / max(greatest_flow, 1e-6));
   ahead_of_horizon = place.z - horizon;
   gl_Position = view_projection * vec4(place, 1.0);
 }`;
@@ -221,15 +224,17 @@ const RIVER_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 
 in float strength;
+in float is_outline;
 in float ahead_of_horizon;
 out vec4 colour;
 
 const vec3 STREAM = vec3(0.30, 0.62, 1.00);
 const vec3 GREAT_RIVER = vec3(0.90, 0.97, 1.00);
+const vec3 OUTLINE = vec3(0.20, 0.95, 0.80);
 
 void main() {
   if (ahead_of_horizon < 0.0) discard;
-  colour = vec4(mix(STREAM, GREAT_RIVER, strength), 1.0);
+  colour = vec4(is_outline > 0.5 ? OUTLINE : mix(STREAM, GREAT_RIVER, strength), 1.0);
 }`;
 
 const list = JSON.parse(document.getElementById('list').textContent);

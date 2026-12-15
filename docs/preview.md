@@ -24,10 +24,12 @@ The planet's ground is held whole (`PlanetGround`), so planets up to about 1,024
 - **Relief raised**: ×1, true scale, to ×20.
 - **Water**: on, the top of each column is drawn and cells under water are blue. Off, the solid
   ground is drawn.
-- **Watercourses**: shown only where the planet has a `water` section. Every reach
+- **Rivers and lakes**: shown only where the planet has a `water` section. Every reach
   along its curve, `LINES_PER_SEGMENT` (4) straight lines between each two points, at its
   bed's height, drawn over the ground on the side facing the viewer, brighter the more it
-  carries: the square root of its flow over the planet's greatest.
+  carries: the square root of its flow over the planet's greatest. Every body's outline, a
+  line a side, at its water's height, in green. The ground under a body is drawn dry unless
+  the planet's columns hold its water.
 - **Colour by**: `height`, then every layer the planet knows.
 - The legend gives a measure's least and most on this planet and its unit, or the kinds' names.
   A signed measure's ends are the same distance either side of nought.
@@ -54,6 +56,8 @@ is a blend but the heights.
 | a field with category names | its first layer | kinds |
 | any other field | the mean of its layers at the cell | measure, the field's unit |
 
+`drains_to` is no layer: its numbers name reaches and bodies and measure nothing.
+
 A layer known at no cell is left out. A measure is stored in 255 steps from its least to its
 most. A layer of kinds names those met, up to 254.
 
@@ -62,7 +66,7 @@ most. A layer of kinds names those met, up to 254.
 | Element | Holds |
 |---|---|
 | `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `watercourse_line_end_count`, `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
-| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 under water; a byte a cell for each layer in the list's order; then the watercourse line ends, two to a line, each five `f32` little-endian: direction, bed elevation in metres, flow in m³/s |
+| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 under water; a byte a cell for each layer in the list's order; then the water's line ends, two to a line, each five `f32` little-endian: direction, height in metres (a reach's bed, a body's water), flow in m³/s or −1 (`OUTLINE_FLOW`) for a line of a body's outline |
 
 Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a row.
 
@@ -70,7 +74,8 @@ Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a 
 
 2026-12-15, test planet of radius 166,886 m, seed 1, 1,024 cells a face, drawn at 512: the page
 is 8,228,226 bytes with 14 layers and the lines of 369 reaches, four to a segment. It was
-7,659,458 with one line a segment.
+7,659,458 with one line a segment. With lakes it is 8,261,827 bytes: the lines of 376 reaches
+and the 12,634 sides of 276 outlines.
 
 ### Loose
 

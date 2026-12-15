@@ -60,6 +60,24 @@ fn main() -> io::Result<()> {
         grid.sample_count(),
     );
 
+    let tiles = Face::ALL.into_iter().flat_map(|face| {
+        (0..side).flat_map(move |row| (0..side).map(move |column| (face, row, column)))
+    });
+    let body_listings: Vec<usize> = tiles
+        .map(|(face, row, column)| reader.bodies_near(face, row, column).len())
+        .collect();
+    let every_body: Vec<u32> = (0..reader.body_count()).collect();
+    let started = Instant::now();
+    let bodies = reader.bodies(&every_body)?;
+    println!(
+        "bodies: {} of {} corners read in {:.1?}, {} tiles list any, {} listings in all",
+        bodies.len(),
+        bodies.iter().map(|body| body.outline.len()).sum::<usize>(),
+        started.elapsed(),
+        body_listings.iter().filter(|&&listed| listed > 0).count(),
+        body_listings.iter().sum::<usize>(),
+    );
+
     let (face, row, column) = busiest;
     let near = reader.reaches_near(face, row, column);
     let started = Instant::now();

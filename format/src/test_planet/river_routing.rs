@@ -7,19 +7,29 @@
 //! rain on it and on all that drains to it, less what goes back to the air. Cells carrying
 //! [`MIN_RIVER_FLOW_M3_PER_S`] or more are river.
 //!
-//! The planet has no lakes. Where a river's way out of a hollow leads over higher ground, its
-//! bed is cut down through that ground and stays as low as it has been upstream, so a bed
-//! never rises and a hollow's rim is crossed by a gorge.
+//! Ground the flood stands over at one level, of more than [`MIN_LAKE_CELLS`] cells joined by
+//! their sides, is a lake: its water stands at that level, its outline runs round its cells,
+//! the rivers that reach it end in it and one river leaves it, by the first of its cells the
+//! flood reached. The ground under it is left as it was. A
+//! smaller hollow has no lake: the river's bed is cut down through its rim and stays as low
+//! as it has been upstream, so a bed never rises and the rim is crossed by a gorge.
+//!
+//! Each cell of the routing's grid says where its water goes, as a `drains_to` field.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
+use std::io;
+
+use glam::DVec3;
 
 use super::climate::Climate;
 use super::solid_elevation_m;
 use crate::cube::{CubeGrid, Face};
 use crate::deflate::{map_in_parallel, thread_count};
+use crate::drains_to::{self, DrainsTo};
+use crate::field::{Field, Values};
 use crate::planet_ground::is_under_sea;
-use crate::water::{Downstream, Reach, ReachPoint, Water};
+use crate::water::{Downstream, Reach, ReachPoint, Water, WaterBody};
 
 /// The widest grid the water is routed on, in cells a face side. The rivers of a ground wider
 /// than this are the same whatever its width.
@@ -35,8 +45,15 @@ const MIN_RIVER_FLOW_M3_PER_S: f64 = 1.0;
 const MM_PER_M: f64 = 1_000.0;
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
+/// The most cells joined by their sides a flooded hollow has and holds no lake. A guess, and
+/// a knob: lower it for more and smaller lakes.
+const MIN_LAKE_CELLS: usize = 4;
+
 /// What a cell that drains to no other stores for the cell it drains to.
 const NO_CELL: u32 = u32::MAX;
+
+/// What a cell in no lake stores for its lake.
+const NO_LAKE: u32 = u32::MAX;
 
 /// A grid's cells in grid order: face, row and column.
 fn cell_places(grid: CubeGrid) -> Vec<(Face, u32, u32)> {
@@ -73,6 +90,9 @@ fn neighbours(grid: CubeGrid, (face, row, column): (Face, u32, u32)) -> Vec<usiz
 struct Drainage {
     /// The cell each land cell drains to, [`NO_CELL`] for a cell of the sea.
     downstream: Vec<u32>,
+    /// How high water must stand on each cell to run on to the sea: the cell's own height, or
+    /// the height of the rim of the hollow it lies in where that is higher.
+    level_m: Vec<i16>,
     /// The land's cells, each after the cell it drains to.
     land_from_the_sea_up: Vec<u32>,
 }
@@ -81,6 +101,7 @@ struct Drainage {
 /// reached first, so water crosses a hollow by a short way to its rim.
 fn drainage(grid: CubeGrid, places: &[(Face, u32, u32)], heights_m: &[i16]) -> Drainage {
     let mut downstream = vec![NO_CELL; heights_m.len()];
+    let mut level_m = vec![0; heights_m.len()];
     let mut is_reached: Vec<bool> = heights_m
         .iter()
         .map(|&height_m| is_under_sea(height_m))
@@ -92,14 +113,15 @@ fn drainage(grid: CubeGrid, places: &[(Face, u32, u32)], heights_m: &[i16]) -> D
         reached_count += 1;
     }
     let mut land_from_the_sea_up = Vec::new();
-    while let Some(Reverse((level_m, _, cell))) = shore.pop() {
+    while let Some(Reverse((level_here_m, _, cell))) = shore.pop() {
         for neighbour in neighbours(grid, places[cell as usize]) {
             if !is_reached[neighbour] {
                 is_reached[neighbour] = true;
                 downstream[neighbour] = cell;
+                level_m[neighbour] = level_here_m.max(heights_m[neighbour]);
                 land_from_the_sea_up.push(neighbour as u32);
                 shore.push(Reverse((
-                    level_m.max(heights_m[neighbour]),
+                    level_m[neighbour],
                     reached_count,
                     neighbour as u32,
                 )));
@@ -109,13 +131,214 @@ fn drainage(grid: CubeGrid, places: &[(Face, u32, u32)], heights_m: &[i16]) -> D
     }
     Drainage {
         downstream,
+        level_m,
         land_from_the_sea_up,
     }
 }
 
-/// The rivers of the test planet of a seed and a radius under a climate, for a ground on this
-/// grid. Where the planet has no sea it has no rivers.
-pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid) -> Water {
+/// One side of a cell.
+struct CellSide {
+    /// The side's two ends, each said by the cells that meet there, which every cell at the
+    /// corner says alike.
+    ends: [Vec<usize>; 2],
+    end_directions: [DVec3; 2],
+    /// The cell across the side.
+    neighbour: usize,
+}
+
+impl CellSide {
+    fn is_side_between(&self, ends: &[Vec<usize>; 2]) -> bool {
+        self.ends.iter().all(|end| ends.contains(end))
+    }
+}
+
+/// A cell's four sides. Each is the two corners it runs between, as steps down the rows and
+/// along the columns from the cell's least corner, and the step to the cell across it.
+const CELL_SIDES: [([(u32, u32); 2], (i64, i64)); 4] = [
+    ([(0, 0), (0, 1)], (-1, 0)),
+    ([(0, 1), (1, 1)], (0, 1)),
+    ([(1, 1), (1, 0)], (1, 0)),
+    ([(1, 0), (0, 0)], (0, -1)),
+];
+
+fn cell_sides(grid: CubeGrid, (face, row, column): (Face, u32, u32)) -> [CellSide; 4] {
+    CELL_SIDES.map(|(corners, (row_step, column_step))| {
+        let corners = corners.map(|(down, along)| (row + down, column + along));
+        let (neighbour_face, neighbour_row, neighbour_column) = grid.wrapped_sample(
+            face,
+            i64::from(row) + row_step,
+            i64::from(column) + column_step,
+        );
+        CellSide {
+            ends: corners.map(|(row, column)| grid.samples_meeting_at_corner(face, row, column)),
+            end_directions: corners
+                .map(|(row, column)| grid.direction_at(face, f64::from(column), f64::from(row))),
+            neighbour: grid.sample_index(neighbour_face, neighbour_row, neighbour_column),
+        }
+    })
+}
+
+/// The closed lines that bound some cells joined by their sides, each as its corners in
+/// order: the line round the outside, and one round each hole. Where two of the cells meet
+/// only at a corner a line passes that corner twice and does not cross itself there.
+fn bounding_lines(
+    grid: CubeGrid,
+    places: &[(Face, u32, u32)],
+    cells: &[usize],
+    is_among: impl Fn(usize) -> bool,
+) -> Vec<Vec<DVec3>> {
+    let mut walked: HashSet<(usize, usize)> = HashSet::new();
+    let mut lines = Vec::new();
+    for &first_cell in cells {
+        for first_side in 0..CELL_SIDES.len() {
+            let is_bounding = !is_among(cell_sides(grid, places[first_cell])[first_side].neighbour);
+            if !is_bounding || walked.contains(&(first_cell, first_side)) {
+                continue;
+            }
+            let mut corners = Vec::new();
+            let (mut cell, mut side, mut toward) = (first_cell, first_side, 1);
+            loop {
+                walked.insert((cell, side));
+                let sides = cell_sides(grid, places[cell]);
+                let corner = sides[side].ends[toward].clone();
+                corners.push(sides[side].end_directions[toward]);
+                let mut came_along = sides[side].ends.clone();
+                loop {
+                    let sides = cell_sides(grid, places[cell]);
+                    let onward = (0..CELL_SIDES.len())
+                        .find(|&side| {
+                            let side = &sides[side];
+                            side.ends.contains(&corner) && !side.is_side_between(&came_along)
+                        })
+                        .expect("two of a cell's sides meet at each of its corners");
+                    if !is_among(sides[onward].neighbour) {
+                        side = onward;
+                        toward = usize::from(sides[onward].ends[0] == corner);
+                        break;
+                    }
+                    came_along = sides[onward].ends.clone();
+                    cell = sides[onward].neighbour;
+                }
+                if (cell, side) == (first_cell, first_side) {
+                    break;
+                }
+            }
+            lines.push(corners);
+        }
+    }
+    lines
+}
+
+/// A hollow of the land that holds a lake.
+struct Lake {
+    /// The lake's cell the water leaves by, over the hollow's rim.
+    last_cell: usize,
+    /// How high the rim stands, which is how high the water does.
+    level_m: i16,
+    cells: Vec<usize>,
+}
+
+/// The lakes of the land: each stretch of ground the flood stands over at one level, of more
+/// than [`MIN_LAKE_CELLS`] cells joined by their sides. Gives too the lake each cell lies in,
+/// [`NO_LAKE`] for none.
+///
+/// A lake's cells are made to drain by one cell, the first of them the flood reached: every
+/// other of its cells that drained out of the lake drains to that one.
+fn lakes(
+    grid: CubeGrid,
+    places: &[(Face, u32, u32)],
+    heights_m: &[i16],
+    drainage: &mut Drainage,
+) -> (Vec<Lake>, Vec<u32>) {
+    let level_m = &drainage.level_m;
+    let is_flooded = |cell: usize| level_m[cell] > heights_m[cell];
+    let mut lakes = Vec::new();
+    let mut lake_of = vec![NO_LAKE; heights_m.len()];
+    let mut is_looked_at = vec![false; heights_m.len()];
+    for &first_cell in &drainage.land_from_the_sea_up {
+        let first_cell = first_cell as usize;
+        if !is_flooded(first_cell) || is_looked_at[first_cell] {
+            continue;
+        }
+        is_looked_at[first_cell] = true;
+        let mut cells = vec![first_cell];
+        let mut unspread = vec![first_cell];
+        while let Some(cell) = unspread.pop() {
+            for side in cell_sides(grid, places[cell]) {
+                let beside = side.neighbour;
+                let is_of_the_same_water =
+                    is_flooded(beside) && level_m[beside] == level_m[first_cell];
+                if is_of_the_same_water && !is_looked_at[beside] {
+                    is_looked_at[beside] = true;
+                    cells.push(beside);
+                    unspread.push(beside);
+                }
+            }
+        }
+        if cells.len() > MIN_LAKE_CELLS {
+            cells
+                .iter()
+                .for_each(|&cell| lake_of[cell] = lakes.len() as u32);
+            lakes.push(Lake {
+                last_cell: first_cell,
+                level_m: level_m[first_cell],
+                cells,
+            });
+        }
+    }
+    for lake in &lakes {
+        let number = lake_of[lake.last_cell];
+        for &cell in &lake.cells {
+            let drains_out = lake_of[drainage.downstream[cell] as usize] != number;
+            if drains_out && cell != lake.last_cell {
+                drainage.downstream[cell] = lake.last_cell as u32;
+            }
+        }
+    }
+    (lakes, lake_of)
+}
+
+/// The outline of a lake: the line round the outside of its cells.
+fn outline(
+    grid: CubeGrid,
+    places: &[(Face, u32, u32)],
+    lake: &Lake,
+    lake_of: &[u32],
+) -> Vec<[f32; 3]> {
+    let number = lake_of[lake.last_cell];
+    let (face, row, column) = places[lake.last_cell];
+    let inside = grid.sample_direction(face, row, column);
+    bounding_lines(grid, places, &lake.cells, |cell| lake_of[cell] == number)
+        .into_iter()
+        .map(|corners| WaterBody {
+            outline: corners
+                .iter()
+                .map(|corner| corner.as_vec3().to_array())
+                .collect(),
+            water_elevation_m: f32::from(lake.level_m),
+            outlet: None,
+        })
+        .find(|body| body.contains(inside))
+        .expect("one line runs round the outside of cells joined by their sides")
+        .outline
+}
+
+/// The test planet's water off the sea, and where the water on each cell of the grid it was
+/// routed on goes.
+pub struct RoutedWater {
+    pub water: Water,
+    /// The `drains_to` field of that water.
+    pub drains_to: Field,
+}
+
+/// The water of the test planet of a seed and a radius under a climate, for a ground on this
+/// grid. Where the planet has no sea it has no water.
+pub fn routed_water(
+    seed: u32,
+    radius_m: u32,
+    climate: &Climate,
+    ground_grid: CubeGrid,
+) -> io::Result<RoutedWater> {
     let grid = CubeGrid::new(ground_grid.cells_per_side().min(ROUTING_CELLS_PER_SIDE));
     let places = cell_places(grid);
     let direction =
@@ -145,72 +368,111 @@ pub fn rivers(seed: u32, radius_m: u32, climate: &Climate, ground_grid: CubeGrid
         },
     );
 
+    let mut drainage = drainage(grid, &places, &heights_m);
+    let (lakes, lake_of) = lakes(grid, &places, &heights_m, &mut drainage);
     let Drainage {
         downstream,
         land_from_the_sea_up,
-    } = drainage(grid, &places, &heights_m);
+        ..
+    } = &drainage;
     let land_from_the_tops_down = || land_from_the_sea_up.iter().rev().map(|&cell| cell as usize);
 
     let mut flow_m3_per_s = runoff_m3_per_s;
     for cell in land_from_the_tops_down() {
         flow_m3_per_s[downstream[cell] as usize] += flow_m3_per_s[cell];
     }
+    let is_in_a_lake = |cell: usize| lake_of[cell] != NO_LAKE;
+    let carries_a_river = |cell: usize| flow_m3_per_s[cell] >= MIN_RIVER_FLOW_M3_PER_S;
     let is_river =
-        |cell: usize| downstream[cell] != NO_CELL && flow_m3_per_s[cell] >= MIN_RIVER_FLOW_M3_PER_S;
+        |cell: usize| downstream[cell] != NO_CELL && !is_in_a_lake(cell) && carries_a_river(cell);
+    let is_sill = |cell: usize| {
+        is_in_a_lake(cell)
+            && lakes[lake_of[cell] as usize].last_cell == cell
+            && carries_a_river(cell)
+    };
 
-    let mut bed_m: Vec<f32> = heights_m
-        .iter()
-        .map(|&height_m| f32::from(height_m.max(0)))
+    let mut bed_m: Vec<f32> = (0..heights_m.len())
+        .map(|cell| match lake_of[cell] {
+            NO_LAKE => f32::from(heights_m[cell].max(0)),
+            lake => f32::from(lakes[lake as usize].level_m),
+        })
         .collect();
     let mut rivers_in = vec![0u8; heights_m.len()];
-    for cell in land_from_the_tops_down().filter(|&cell| is_river(cell)) {
+    for cell in land_from_the_tops_down().filter(|&cell| is_river(cell) || is_sill(cell)) {
         let below = downstream[cell] as usize;
-        bed_m[below] = bed_m[below].min(bed_m[cell]);
+        if !is_in_a_lake(below) {
+            bed_m[below] = bed_m[below].min(bed_m[cell]);
+        }
         rivers_in[below] += 1;
     }
 
     let point = |cell: usize, flow_from: usize| ReachPoint {
         direction: direction(&places[cell]).as_vec3().to_array(),
-        bed_elevation_m: bed_m[cell],
+        bed_elevation_m: bed_m[cell].min(bed_m[flow_from]),
         flow_m3_per_s: flow_m3_per_s[flow_from] as f32,
     };
-    let starts_reach = |cell: usize| is_river(cell) && rivers_in[cell] != 1;
+    let starts_reach = |cell: usize| (is_river(cell) && rivers_in[cell] != 1) || is_sill(cell);
     let starts: Vec<usize> = (0..heights_m.len())
         .filter(|&cell| starts_reach(cell))
         .collect();
-    let mut reach_from = vec![NO_CELL; heights_m.len()];
+    let mut reach_of = vec![NO_CELL; heights_m.len()];
     for (reach, &start) in starts.iter().enumerate() {
-        reach_from[start] = reach as u32;
+        reach_of[start] = reach as u32;
     }
-    let reaches = starts
-        .iter()
-        .map(|&start| {
-            let mut points = vec![point(start, start)];
-            let mut cell = start;
-            loop {
-                let below = downstream[cell] as usize;
-                if !is_river(below) {
-                    points.push(point(below, cell));
-                    return Reach {
-                        points,
-                        downstream: Downstream::Nothing,
-                    };
-                }
-                points.push(point(below, below));
-                if starts_reach(below) {
-                    return Reach {
-                        points,
-                        downstream: Downstream::Reach(reach_from[below]),
-                    };
-                }
-                cell = below;
+    let mut reaches = Vec::with_capacity(starts.len());
+    for (reach, &start) in starts.iter().enumerate() {
+        let mut points = vec![point(start, start)];
+        let mut cell = start;
+        let flows_into = loop {
+            let below = downstream[cell] as usize;
+            if is_in_a_lake(below) {
+                points.push(point(below, cell));
+                break Downstream::Body(lake_of[below]);
             }
+            if !is_river(below) {
+                points.push(point(below, cell));
+                break Downstream::Nothing;
+            }
+            points.push(point(below, below));
+            if starts_reach(below) {
+                break Downstream::Reach(reach_of[below]);
+            }
+            reach_of[below] = reach as u32;
+            cell = below;
+        };
+        reaches.push(Reach {
+            points,
+            downstream: flows_into,
+        });
+    }
+    let bodies = lakes
+        .iter()
+        .map(|lake| WaterBody {
+            outline: outline(grid, &places, lake, &lake_of),
+            water_elevation_m: f32::from(lake.level_m),
+            outlet: Some(reach_of[lake.last_cell]).filter(|_| is_sill(lake.last_cell)),
         })
         .collect();
-    Water {
-        reaches,
-        bodies: Vec::new(),
+
+    let reach_count = reaches.len() as u32;
+    let mut goes_to: Vec<DrainsTo> = vec![DrainsTo::Sea; heights_m.len()];
+    for &cell in land_from_the_sea_up {
+        let cell = cell as usize;
+        goes_to[cell] = if is_in_a_lake(cell) {
+            DrainsTo::Body(lake_of[cell])
+        } else if is_river(cell) {
+            DrainsTo::Reach(reach_of[cell])
+        } else {
+            goes_to[downstream[cell] as usize]
+        };
     }
+    let stored = goes_to
+        .into_iter()
+        .map(|goes_to| drains_to::stored_number(Some(goes_to), reach_count));
+    Ok(RoutedWater {
+        water: Water { reaches, bodies },
+        drains_to: Field::new(drains_to::description(grid), Values::U32(stored.collect()))?,
+    })
 }
 
 #[cfg(test)]
@@ -226,10 +488,22 @@ mod tests {
         DVec3::from(point.direction.map(f64::from))
     }
 
-    fn rivers_of(seed: u32) -> Water {
-        let grid = CubeGrid::new(64);
+    const CELLS_PER_SIDE: u32 = 64;
+
+    fn routed(seed: u32) -> RoutedWater {
+        let grid = CubeGrid::new(CELLS_PER_SIDE);
         let climate = Climate::new(seed, &Orbit::EARTH, grid).unwrap();
-        rivers(seed, RADIUS_M, &climate, grid)
+        routed_water(seed, RADIUS_M, &climate, grid).unwrap()
+    }
+
+    fn rivers_of(seed: u32) -> Water {
+        routed(seed).water
+    }
+
+    /// Whether a reach is the one that leaves a body.
+    fn leaves_a_body(water: &Water, reach: usize) -> bool {
+        let mut outlets = water.bodies.iter().filter_map(|body| body.outlet);
+        outlets.any(|outlet| outlet as usize == reach)
     }
 
     #[test]
@@ -248,9 +522,10 @@ mod tests {
     #[test]
     fn a_river_runs_over_land_to_the_sea_and_never_over_its_ground() {
         let rivers = rivers_of(3);
-        for reach in &rivers.reaches {
+        for (number, reach) in rivers.reaches.iter().enumerate() {
             let (last, upstream) = reach.points.split_last().unwrap();
-            for point in upstream {
+            let sill = usize::from(leaves_a_body(&rivers, number));
+            for point in &upstream[sill..] {
                 let ground_m = solid_elevation_m(point_direction(point), 3);
                 assert!(!is_under_sea(ground_m), "a river in the sea");
                 assert!(point.bed_elevation_m <= f32::from(ground_m));
@@ -264,6 +539,68 @@ mod tests {
                 assert_eq!(last.bed_elevation_m, 0.0);
             }
         }
+    }
+
+    #[test]
+    fn a_lake_stands_as_high_as_its_rim_over_ground_that_lies_under_it() {
+        let water = rivers_of(3);
+        assert!(!water.bodies.is_empty(), "no lakes");
+        let ground_m = |point: &ReachPoint| f32::from(solid_elevation_m(point_direction(point), 3));
+        let (mut flowed_into, mut left, mut rims_at_the_water) = (0, 0, 0);
+        for reach in &water.reaches {
+            if let Downstream::Body(body) = reach.downstream {
+                flowed_into += 1;
+                let last = reach.points.last().unwrap();
+                assert!(ground_m(last) < water.bodies[body as usize].water_elevation_m);
+            }
+        }
+        for body in &water.bodies {
+            if let Some(outlet) = body.outlet {
+                left += 1;
+                let [sill, rim] = water.reaches[outlet as usize].points[..2] else {
+                    panic!("a reach has two points");
+                };
+                assert_eq!(sill.bed_elevation_m, body.water_elevation_m);
+                assert!(ground_m(&sill) < body.water_elevation_m);
+                assert!(ground_m(&rim) <= body.water_elevation_m);
+                rims_at_the_water += u32::from(ground_m(&rim) == body.water_elevation_m);
+            }
+        }
+        assert!(flowed_into > 0 && left > 0, "{flowed_into} in, {left} out");
+        assert!(rims_at_the_water > 0, "no lake leaves over a rim as high as it");
+    }
+
+    #[test]
+    fn each_cell_drains_to_the_reach_that_runs_through_it_or_the_lake_it_lies_in() {
+        let RoutedWater { water, drains_to } = routed(3);
+        let grid = CubeGrid::new(CELLS_PER_SIDE);
+        let reach_count = water.reaches.len() as u32;
+        let goes_to = |direction: DVec3| {
+            let (face, row, column) = grid.sample_containing(direction);
+            let stored = drains_to
+                .values()
+                .stored_number(grid.sample_index(face, row, column));
+            drains_to::drains_to(stored as u32, reach_count)
+        };
+        for (number, reach) in water.reaches.iter().enumerate() {
+            let (last, upstream) = reach.points.split_last().unwrap();
+            let sill = usize::from(leaves_a_body(&water, number));
+            for point in &upstream[sill..] {
+                let here = goes_to(point_direction(point));
+                assert_eq!(here, Some(DrainsTo::Reach(number as u32)));
+            }
+            let at_the_end = match reach.downstream {
+                Downstream::Nothing => DrainsTo::Sea,
+                Downstream::Reach(downstream) => DrainsTo::Reach(downstream),
+                Downstream::Body(body) => DrainsTo::Body(body),
+            };
+            assert_eq!(goes_to(point_direction(last)), Some(at_the_end));
+        }
+        let cells = grid.sample_count();
+        let known = (0..cells).filter(|&cell| {
+            drains_to.values().stored_number(cell) != f64::from(drains_to::NO_DATA)
+        });
+        assert_eq!(known.count(), cells);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
+use wildeplanet_format::drains_to;
 use wildeplanet_format::field::Field;
 use wildeplanet_format::planet_ground::PlanetGround;
 use wildeplanet_format::water::Water;
@@ -25,13 +26,19 @@ pub struct Globe {
     pub layers: Vec<Layer>,
     /// The planet's water as lines to draw: [`WATERCOURSE_LINE_END_NUMBERS`] numbers
     /// for each end of each line, [`LINES_PER_SEGMENT`] lines along the curve between every
-    /// two points that follow one another along a reach.
+    /// two points that follow one another along a reach, then one line for each side of each
+    /// body's outline.
     pub watercourse_line_ends: Vec<f32>,
 }
 
-/// The numbers a watercourse line's end takes: its direction, its bed's height in metres and
-/// its flow in cubic metres a second.
+/// The numbers a line's end takes: its direction, its height in metres and its flow in cubic
+/// metres a second. The height is a reach's bed or a body's water, and the flow of a line of
+/// a body's outline is [`OUTLINE_FLOW`].
 pub const WATERCOURSE_LINE_END_NUMBERS: usize = 5;
+
+/// What the end of a line of a body's outline has for its flow, which no reach has, so the
+/// page tells the two apart.
+pub const OUTLINE_FLOW: f32 = -1.0;
 
 /// How many straight lines a reach's curve between two points is drawn as.
 pub const LINES_PER_SEGMENT: u32 = 4;
@@ -57,12 +64,21 @@ impl Globe {
                 }
             }
         }
+        for body in &water.bodies {
+            let corners = body.outline.iter();
+            for (from, to) in corners.clone().zip(corners.cycle().skip(1)) {
+                for [x, y, z] in [from, to] {
+                    ends.extend([*x, *y, *z, body.water_elevation_m, OUTLINE_FLOW]);
+                }
+            }
+        }
         self.watercourse_line_ends = ends;
         self
     }
 
     /// A globe of a planet's ground and fields on a grid of `cells_per_side`, or of the
-    /// ground's own width where that is less. A layer nothing in the planet knows is left out.
+    /// ground's own width where that is less. A layer nothing in the planet knows is left out,
+    /// and so is `drains_to`, whose numbers name reaches and bodies and measure nothing.
     pub fn new(ground: &PlanetGround, fields: &[Field], cells_per_side: u32) -> Globe {
         let grid = CubeGrid::new(cells_per_side.min(ground.grid().cells_per_side()));
         let samples = middle_samples(ground.grid(), grid);
@@ -75,7 +91,10 @@ impl Globe {
             corner_heights_m(grid, &cell_heights_m)
         };
         let mut layers = column_layers(&columns, ground.columns().recorded_traits());
-        layers.extend(fields.iter().filter_map(|field| field_layer(field, grid)));
+        let measured = fields
+            .iter()
+            .filter(|field| field.description().name != drains_to::NAME);
+        layers.extend(measured.filter_map(|field| field_layer(field, grid)));
         Globe {
             grid,
             solid_corner_heights_m: corner_heights_of(&|sample| ground.solid_elevation_m(sample)),
@@ -252,6 +271,7 @@ mod tests {
     use wildeplanet_format::planet::PlanetReader;
     use wildeplanet_format::planet::SectionKind;
     use wildeplanet_format::test_planet;
+    use wildeplanet_format::water::WaterBody;
 
     use super::*;
 
@@ -361,12 +381,38 @@ mod tests {
 
         let with_fields = Globe::new(&ground, &fields, 16);
         assert!(layer_names(&with_fields).contains(&"biome"));
+        assert!(field_names.iter().any(|name| name == drains_to::NAME));
+        assert!(!layer_names(&with_fields).contains(&drains_to::NAME));
+        let fields_that_measure = fields.len() - 1;
         assert_eq!(
             with_fields.layers.len(),
-            without_fields.layers.len() + fields.len()
+            without_fields.layers.len() + fields_that_measure
         );
         for layer in &with_fields.layers {
             assert_eq!(layer.steps.len(), with_fields.grid.sample_count());
+        }
+    }
+
+    #[test]
+    fn a_bodys_outline_is_a_line_a_side_at_its_waters_height_told_apart_from_a_reach() {
+        const WATER_ELEVATION_M: f32 = 250.0;
+        let ground = earth_planet("lake", CubeGrid::new(8));
+        let water = Water {
+            reaches: Vec::new(),
+            bodies: vec![WaterBody {
+                outline: vec![[1.0, 0.0, 0.0], [1.0, 0.1, 0.0], [1.0, 0.0, 0.1]],
+                water_elevation_m: WATER_ELEVATION_M,
+                outlet: None,
+            }],
+        };
+        let ends = Globe::new(&ground, &[], 8)
+            .with_water(&water)
+            .watercourse_line_ends;
+        let ends: Vec<&[f32]> = ends.chunks(WATERCOURSE_LINE_END_NUMBERS).collect();
+        let ends_of_three_sides = 6;
+        assert_eq!(ends.len(), ends_of_three_sides);
+        for end in ends {
+            assert_eq!(end[3..], [WATER_ELEVATION_M, OUTLINE_FLOW]);
         }
     }
 

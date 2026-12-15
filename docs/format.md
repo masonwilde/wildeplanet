@@ -1045,8 +1045,8 @@ climate the orbit and the ground give and the biome and root depth that climate 
 | `column(direction, seed, radius_m, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given |
 | `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
-| `rivers(seed, radius_m, &Climate, ground_grid)` | the planet's `Water`, below |
-| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the rivers, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
+| `routed_water(seed, radius_m, &Climate, ground_grid)` | a `RoutedWater { water, drains_to }`: the planet's `Water` and the `drains_to` field of it, below |
+| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
 | `.years(direction, elevation_m)` | the `koppen::Year` on ground that high and the one at sea level under it |
@@ -1057,19 +1057,37 @@ climate the orbit and the ground give and the biome and root depth that climate 
 `write` and `Climate::new` refuse an orbit the file refuses and a year of fewer than 10 days
 (`a year too few days long for a climate`).
 
-**The rivers**, worked out on a grid of `ROUTING_CELLS_PER_SIDE` (512) cells a face or the
-ground's if narrower, so a wider ground has the same rivers.
+**The water**, worked out on a grid of `ROUTING_CELLS_PER_SIDE` (512) cells a face or the
+ground's if narrower, so a wider ground has the same rivers and lakes.
 
 - Each land cell drains to one of its 8 neighbours (7 at a cube corner), found by flooding
   inward from the sea, lowest ground first (priority flood). Every land cell reaches the sea.
-  There are no lakes.
+- The flood stands over a cell where it had to rise over the cell's ground to reach it. Cells
+  it stands over at one level, joined by their sides, are a lake where there are more than
+  `MIN_LAKE_CELLS` (4, a guess and a knob) of them.
+  - The lake drains by one cell, the first of its cells the flood reached. Any other of its
+    cells that drained out of it is made to drain to that one, so one river leaves a lake.
+  - Its water stands as high as its rim.
+  - Its outline runs round the outside of its cells, along their sides. Ground inside it that
+    stands over the water is an island.
+  - A river that reaches it ends at the middle of the first of its cells, with its bed no
+    higher than the water.
+  - Where 1 m³/s or more leaves it, a reach begins at the middle of its last cell with its
+    bed at the water's height and runs on over the rim. A lake that less leaves has no
+    reach leaving it.
+  - Its water is not on the ground's columns, which are as they would be without it.
+  - The rain on it and on what drains to it all runs on: nothing is taken for evaporation.
+- A smaller hollow has no lake and is crossed as before, by a gorge.
+- `drains_to`, on the routing's grid: a lake's cell says the lake, a river's cell its reach,
+  any other land cell what the cell it drains to says, and the sea and land draining
+  straight to it say the sea. No cell is a sink or not known.
 - A cell's flow is the rain on it and on every cell draining through it: the year's mean rain
   × the cell's area × `RUNOFF_FRACTION` (0.5, a guess).
 - A cell is on a river where its flow is `MIN_RIVER_FLOW_M3_PER_S` (1.0) or more. The knob
   sets how many rivers there are.
 - A bed starts at the cell's solid elevation and is cut down to the lowest bed upstream of it,
   so a river leaving a hollow runs through its rim in a gorge.
-- A reach begins at a river's head and at each confluence, and has a point at each cell's
+- A reach begins at a river's head, at each confluence and where a river leaves a lake, and has a point at each cell's
   middle. A river's last point is the sea cell it reaches, its bed at 0.
 - Across ground the flood levelled, a river runs straight along the grid's rows, columns and
   diagonals.
@@ -1220,7 +1238,9 @@ whole file. `--seed <n>` (1), `--radius-m <m>` (166886), `--cells <n>` (8192).
 land's share and mean height of a ground up to 1,024 cells a face, the mean temperature and rain
 of the planet and of each 15° of latitude, the share of the climate grid in each Köppen group,
 the land's share in each biome with its mean root depth, and its rivers: reaches, points,
-mouths, length in all, the greatest flow, and how far the beds lie under the ground.
+mouths, length in all, the greatest flow, how far the beds lie under the ground, and its
+lakes: how many, how many a river leaves, the reaches flowing into them, the most corners an
+outline has and the highest.
 
 **`column_summary <planet.wp>`** prints what a planet's columns say for reading by eye: the
 land's share, the least, mean and most of the land's wearing rate and thickness worn off, the
@@ -1228,10 +1248,10 @@ land's share by top rock and by the form at its top, the depth of its soil and l
 and how much of that is rusted or richest in carbon, the plate's sharper bend, the deepest rock's strain, and the columns'
 share by the deepest rock's event. It holds the whole ground.
 
-**`water_summary <planet.wp>`** prints what reading a planet's watercourses by place
-costs: the section's bytes, the time to open its index, how many tiles list a reach and how
-many listings there are, the time to read the curves near the busiest tile, and the time to
-read the whole.
+**`water_summary <planet.wp>`** prints what reading a planet's water by place costs: the
+section's bytes, the time to open its index, how many tiles list a reach and how many
+listings there are, the bodies with their corners, the time to read them all and their
+listings, the time to read the curves near the busiest tile, and the time to read the whole.
 
 **`block_sizes`** rewrites a planet in memory with each block side and prints, for each, the bytes
 of its surfaces and two bands, the file's bytes, and the time to read a block to the surface, the
@@ -1276,7 +1296,25 @@ default layout.
   table says (measured at 128 a face: 4,109,450 bytes under a name 3 letters shorter).
 - The section was named `watercourses` when these were measured. Named `water`, the file at
   1,024 is 7 bytes shorter, 45,447,782 (measured).
-- With bodies of standing water in the section, of which the test planet has none, the
+- With lakes and `drains_to` (measured 2026-12-15 at 1,024 a face, timings one run each):
+  the file is 45,646,412 bytes written in 1.7 s, `water` 296,872 bytes and `drains_to`
+  72,635.
+  - 276 lakes, 130 with a river leaving and 114 reaches flowing into them, their outlines
+    12,634 corners in all and 458 at the most, the highest at 3,491 m.
+  - 376 reaches of 6,930 points to 183 mouths, 3,938 km in all: 1,188 km less river than
+    without lakes, that much now lying under them. One mouth fewer: a lake's cells that
+    drained out by another way than its first now drain by its first.
+  - Beds lie 3 m under the ground on average and 31 m at the deepest, where they were 20 m
+    and 566 m: the deep gorges were the ways out of hollows that are now lakes.
+  - `water` inflates to 1,168,716 bytes (worked out and matching: 143,112 of reaches,
+    154,920 of bodies, 786,440 of the index's two lists of starts, 84,244 of its 11,086
+    reach listings and 9,975 body listings).
+  - `drains_to` inflates to 6,291,456 bytes, 4 for each of the routing grid's 1,572,864
+    cells.
+  - The index opens in 1.0 ms, every body is read in 5.5 ms, and the whole is read and
+    checked in 19 ms, where it was 0.7 ms without bodies: each outline's sides are set
+    against each other.
+- Before the test planet had lakes, with bodies of standing water in the section, the
   section at 1,024 is 172,877 bytes and inflates to 1,022,028, and the file is 45,449,089
   (measured). The 393,220 bytes more inflated are the index's starts for the bodies, all 0,
   which deflate to 1,304. The file grew 3 bytes more than the section: the description is 8

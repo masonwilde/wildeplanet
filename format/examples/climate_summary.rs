@@ -195,6 +195,27 @@ fn print_rivers(rivers: &Water, radius_m: f64, ground: Option<&PlanetGround>) {
         length_m / 1_000.0,
         greatest_flow
     );
+    let bodies = &rivers.bodies;
+    let reaches_into_bodies = rivers
+        .reaches
+        .iter()
+        .filter(|reach| matches!(reach.downstream, Downstream::Body(_)));
+    let highest_m = bodies
+        .iter()
+        .map(|body| body.water_elevation_m)
+        .reduce(f32::max);
+    println!(
+        "lakes: {}, {} with a river leaving, {} reaches flowing into them, outlines of {} corners at the most, the highest at {:.0} m",
+        bodies.len(),
+        bodies.iter().filter(|body| body.outlet.is_some()).count(),
+        reaches_into_bodies.count(),
+        bodies
+            .iter()
+            .map(|body| body.outline.len())
+            .max()
+            .unwrap_or(0),
+        highest_m.unwrap_or(0.0)
+    );
     if ground.is_some() && cut_m.weight > 0.0 {
         println!(
             "  beds cut under the ground: {:.0} m on average, {:.0} m at the deepest",

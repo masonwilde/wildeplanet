@@ -24,7 +24,7 @@ use self::climate::Climate;
 use self::province::PROVINCES;
 use self::relief::Layer;
 pub use self::relief::solid_elevation_m;
-pub use self::river_routing::rivers;
+pub use self::river_routing::{RoutedWater, routed_water};
 use self::strain::BROAD_LAYER_COUNT;
 use crate::biome::{self, Biome};
 use crate::blocks::{BlockId, BlockLayout};
@@ -178,7 +178,8 @@ fn block_solid_elevations_m(
     })
 }
 
-/// Writes the orbit, the ground [`planet`] holds, the [`Climate`] of the two as a
+/// Writes the orbit, the water [`routed_water`] gives and its `drains_to`, the ground
+/// [`planet`] holds, the [`Climate`] of the two as a
 /// `temperature` and a `rain`, and the `biome` and `root_depth` that climate grows on each of
 /// the ground's cells. It holds the climate and the blocks being deflated and never the whole
 /// planet, so a grid too wide for memory can be written, up to the blocks a directory lists
@@ -202,10 +203,9 @@ pub fn write(
     let mut writer = PlanetWriter::begin(to, &header)?;
     writer.write_orbit(orbit)?;
     let index_cells_per_side = DEFAULT_INDEX_CELLS_PER_SIDE.min(grid.cells_per_side());
-    writer.write_water(
-        &rivers(seed, radius_m, &climate, grid),
-        CubeGrid::new(index_cells_per_side),
-    )?;
+    let RoutedWater { water, drains_to } = routed_water(seed, radius_m, &climate, grid)?;
+    writer.write_water(&water, CubeGrid::new(index_cells_per_side))?;
+    writer.write_field(&drains_to)?;
     let mut ground = writer.begin_ground(layout)?;
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         for (direction, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
