@@ -19,7 +19,8 @@ use wildeplanet_format::test_planet;
 const METRES_PER_KM: u32 = 1_000;
 const SECONDS_PER_HOUR: f64 = 3_600.0;
 const SECONDS_PER_DAY: f64 = 86_400.0;
-const EARTH_RADIUS_KM: u32 = 6_371;
+/// The radius whose cube face is 2^19 m across along the ground, 2^20 / π metres.
+const DEFAULT_RADIUS_M: u32 = 333_772;
 
 /// Writes the test planet as a `.wp` file.
 #[derive(Parser)]
@@ -30,14 +31,15 @@ struct Args {
     /// What the ground's noise reads.
     #[arg(long, default_value_t = 1)]
     seed: u32,
-    /// The planet's radius in kilometres, Earth's 6371 unless this or --radius-m is said.
+    /// The planet's radius in kilometres. Unless this or --radius-m is said, 333,772 m, a face
+    /// 2^19 m across.
     #[arg(long, conflicts_with = "radius_m")]
     radius_km: Option<u32>,
     /// The radius in metres, for one that is no whole number of kilometres.
     #[arg(long)]
     radius_m: Option<u32>,
-    /// Cells a face side.
-    #[arg(long, default_value_t = 128)]
+    /// Cells a face side. At the radius unless said, a cell 32 m across.
+    #[arg(long, default_value_t = 16_384)]
     cells: u32,
     /// The directory the file goes in.
     #[arg(long, default_value = ".tmp/planets")]
@@ -65,9 +67,10 @@ fn main() -> std::io::Result<()> {
     if let Some(year_days) = args.year_days {
         orbit.year_s = year_days * SECONDS_PER_DAY;
     }
-    let radius_m = args
-        .radius_m
-        .unwrap_or_else(|| args.radius_km.unwrap_or(EARTH_RADIUS_KM) * METRES_PER_KM);
+    let radius_m = args.radius_m.unwrap_or_else(|| {
+        args.radius_km
+            .map_or(DEFAULT_RADIUS_M, |radius_km| radius_km * METRES_PER_KM)
+    });
     let (name, seed, cells, out) = (args.name, args.seed, args.cells, args.out);
     fs::create_dir_all(&out)?;
     let path = out.join(format!("{name}.wp"));

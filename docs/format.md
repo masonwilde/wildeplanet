@@ -1228,9 +1228,9 @@ and the ground's bytes by surface and band.
 |---|---|
 | `--name <name>`, the planet's and the file's | `test` |
 | `--seed <n>` | 1 |
-| `--radius-km <km>` | 6371 |
-| `--radius-m <m>` | |
-| `--cells <n>`, cells a face side | 128 |
+| `--radius-km <km>` | |
+| `--radius-m <m>` | 333,772, a face 2^19 m across |
+| `--cells <n>`, cells a face side | 16,384, a cell 32 m across at the default radius |
 | `--out <dir>` | `.tmp/planets` |
 | `--tilt-deg <degrees>` | 23.44 |
 | `--day-hours <hours>` | 24 |
