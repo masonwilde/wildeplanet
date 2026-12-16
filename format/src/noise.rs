@@ -16,7 +16,7 @@ const MURMUR_MULTIPLIER: u64 = 0xff51_afd7_ed55_8ccd;
 
 /// How much finer each layer of [`fractal_noise`] is than the one before it. Fixed here and
 /// not the caller's, since the name octave means a doubling.
-const LACUNARITY: f64 = 2.0;
+pub(crate) const LACUNARITY: f64 = 2.0;
 
 /// Smooth noise in three dimensions, in -1..1: the hashed values at the eight lattice points
 /// around a position, blended by a smoothstep along each axis.

@@ -80,16 +80,18 @@ fn stored_axis(axis: DVec3) -> [f32; 3] {
 /// The column under the solid ground in a direction from the centre of a planet this large:
 /// how fast its top is wearing and how much it has lost ([`wear`]), how its plate is bent
 /// ([`bend`]), and from the top down what the wear left of the rock of the place's province
-/// ([`province`]) with its strain ([`strain`]), before any sea is put over it. Where a biome grows, the land's, the rock is topped by the soil that
-/// wear and that biome leave on it ([`soil`]), if they leave any. But for the soil it is the
-/// same for a seed on every grid.
+/// ([`province`]) with its strain ([`strain`]), before any sea is put over it. Where a biome
+/// grows, the land's, the rock is topped by the soil that wear and that biome leave on it
+/// ([`soil`]), if they leave any. The wear, the bend and the strain are worked out from the
+/// broad ground alone, the same on every grid; how high the column stands is the grid's.
 pub fn column(
     direction: DVec3,
     seed: u32,
     radius_m: u32,
+    grid: CubeGrid,
     biome: Option<Biome>,
 ) -> (ColumnState, Vec<Stratum>) {
-    let solid_m = solid_elevation_m(direction, seed);
+    let solid_m = solid_elevation_m(direction, seed, grid);
     let is_under_sea = is_under_sea(solid_m);
     let layers: Vec<Layer> = relief::layers(direction, seed, f64::from(radius_m)).collect();
     let slope: DVec3 = layers.iter().map(|layer| layer.slope).sum();
@@ -144,7 +146,7 @@ pub fn planet(
     let directions: Vec<DVec3> = sample_directions(grid).collect();
     let solid_elevations_m: Vec<i16> = directions
         .iter()
-        .map(|&direction| solid_elevation_m(direction, seed))
+        .map(|&direction| solid_elevation_m(direction, seed, grid))
         .collect();
     let header = Header {
         name: name.to_owned(),
@@ -154,7 +156,7 @@ pub fn planet(
     let column_under = |sample: usize| {
         let direction = directions[sample];
         let biome = climate.biome(direction, solid_elevations_m[sample]);
-        column(direction, seed, radius_m, biome)
+        column(direction, seed, radius_m, grid, biome)
     };
     PlanetGround::from_solid_elevations(
         header,
@@ -174,7 +176,10 @@ fn block_solid_elevations_m(
 ) -> impl Iterator<Item = (DVec3, i16)> {
     block_layout.block_cells(block).map(move |(row, column)| {
         let direction = block_layout.grid.sample_direction(block.face, row, column);
-        (direction, solid_elevation_m(direction, seed))
+        (
+            direction,
+            solid_elevation_m(direction, seed, block_layout.grid),
+        )
     })
 }
 
@@ -210,7 +215,7 @@ pub fn write(
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         for (direction, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
             let biome = climate.biome(direction, solid_m);
-            let (state, mut strata) = column(direction, seed, radius_m, biome);
+            let (state, mut strata) = column(direction, seed, radius_m, grid, biome);
             let elevation_m = cover_with_sea(solid_m, &mut strata);
             block.push(elevation_m, state, &strata)?;
         }
@@ -286,7 +291,7 @@ mod tests {
         let climate = Climate::new(SEED, &Orbit::EARTH, planet.grid()).unwrap();
         let (mut sea, mut soiled_land) = (0, 0);
         for (sample, direction) in sample_directions(planet.grid()).enumerate() {
-            let noise_m = solid_elevation_m(direction, SEED);
+            let noise_m = solid_elevation_m(direction, SEED, planet.grid());
             assert_eq!(
                 planet.solid_elevation_m(sample),
                 f32::from(noise_m),
@@ -294,7 +299,8 @@ mod tests {
             );
             let column: Vec<Stratum> = planet.columns().column(sample).strata().collect();
             let biome = climate.biome(direction, noise_m);
-            let (state, under_the_ground) = super::column(direction, SEED, RADIUS_M, biome);
+            let (state, under_the_ground) =
+                super::column(direction, SEED, RADIUS_M, planet.grid(), biome);
             assert_eq!(planet.columns().column(sample).state(), state);
             if noise_m < 0 {
                 sea += 1;
@@ -345,7 +351,7 @@ mod tests {
         let biome_numbers = BiomeNumbers::new(biome_field.description());
         let mut biomes_seen = BTreeSet::new();
         for (sample, direction) in sample_directions(grid).enumerate() {
-            let solid_m = solid_elevation_m(direction, SEED);
+            let solid_m = solid_elevation_m(direction, SEED, grid);
             let grown = climate.vegetation(direction, solid_m);
             let biome_number = biome_field.values().stored_number(sample) as u8;
             let depth_m = root_depth_field.value(0, sample);
@@ -409,9 +415,9 @@ mod tests {
         let grid = CubeGrid::new(32);
         let climate = Climate::new(SEED, &Orbit::EARTH, grid).unwrap();
         sample_directions(grid).map(move |direction| {
-            let solid_m = solid_elevation_m(direction, SEED);
+            let solid_m = solid_elevation_m(direction, SEED, grid);
             let biome = climate.biome(direction, solid_m);
-            let (state, strata) = column(direction, SEED, SMALL_RADIUS_M, biome);
+            let (state, strata) = column(direction, SEED, SMALL_RADIUS_M, grid, biome);
             (direction, is_under_sea(solid_m), state, strata)
         })
     }

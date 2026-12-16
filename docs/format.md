@@ -1045,8 +1045,8 @@ climate the orbit and the ground give and the biome and root depth that climate 
 
 | Item | Does |
 |---|---|
-| `column(direction, seed, radius_m, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given |
-| `solid_elevation_m(direction, seed)` | solid ground height, `i16` metres: `RELIEF_M` (5,000.0 m) × fractal noise of `NOISE_OCTAVES` (5) octaves, rounded |
+| `column(direction, seed, radius_m, grid, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given. Wear, bend and strain come from the broad ground alone, the same on every grid |
+| `solid_elevation_m(direction, seed, grid)` | solid ground height, `i16` metres, below |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
 | `routed_water(seed, radius_m, &Climate, ground_grid)` | a `RoutedWater { water, drains_to }`: the planet's `Water` and the `drains_to` field of it, below |
 | `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
@@ -1059,6 +1059,25 @@ climate the orbit and the ground give and the biome and root depth that climate 
 
 `write` and `Climate::new` refuse an orbit the file refuses and a year of fewer than 10 days
 (`a year too few days long for a climate`).
+
+**The ground's height** is layers of value noise, each twice as fine and half as strong as the
+one before, the widest swinging over one radius.
+
+- **Broad ground.** The first `BROAD_OCTAVES` (5) layers, summed to reach about `RELIEF_M`
+  (7,000 m) over and under the sea at most, the same for a seed on every grid. The finest
+  swings over a sixteenth of the radius.
+- **Detail.** The layers after those, down to the finest that swings over `MIN_WAVELENGTH_CELLS`
+  (2) of the grid's cells: 9 layers in all at 1,024 a face, 13 at 16,384, none past the broad
+  ones at 64 or fewer. Each is `DETAIL_STRENGTH` (6) times its place in the ladder, times a
+  roughness rising smoothly from `PLAINS_ROUGHNESS` (0.05) where the broad ground is at the sea
+  or under it to all of it at `MOUNTAIN_HEIGHT_M` (3,000 m).
+- The heights do not change with the radius, so a wider planet's slopes are gentler. Each grid
+  has its own detail, and the climate (128 a face) and the water (512 a face) are worked out on
+  their own grids' ground.
+- Measured with `relief_summary` at 333,772 m and 16,384 a face, 393,216 places: heights
+  −4,830 to 5,635 m. Median slopes between neighbouring cells, and the slope 99 % are gentler
+  than: under the sea 2.6° and 6.6°, 0 to 1,000 m 3.0° and 10.3°, 1,000 to 2,000 m 8.0° and
+  24.7°, 2,000 to 3,000 m 13.4° and 33.6°, over 3,000 m 15.7° and 36 to 37°.
 
 **The water**, worked out on a grid of `ROUTING_CELLS_PER_SIDE` (512) cells a face or the
 ground's if narrower, so a wider ground has the same rivers and lakes.
@@ -1235,6 +1254,11 @@ and the ground's bytes by surface and band.
 | `--tilt-deg <degrees>` | 23.44 |
 | `--day-hours <hours>` | 24 |
 | `--year-days <days of 24 hours>` | 365.25 |
+
+**`relief_summary`** prints the test planet's heights and the slope between neighbouring cells
+by band of height, worked out from `solid_elevation_m` with no file, at a spread of places on
+every face. `--seed <n>` (1), `--radius-m <m>` (333772), `--cells <n>` (16384), `--places <n>`
+along each face side (256).
 
 **`test_planet_passes`** times what writing the test planet is made of, each into nothing:
 every cell's elevation alone, a field of one value, that field with the elevations worked out

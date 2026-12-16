@@ -215,7 +215,7 @@ impl Climate {
         let directions = cell_directions(grid);
         let solid_elevations_m: Vec<i16> = directions
             .iter()
-            .map(|&direction| solid_elevation_m(direction, seed))
+            .map(|&direction| solid_elevation_m(direction, seed, grid))
             .collect();
         let is_sea: Vec<bool> = solid_elevations_m
             .iter()

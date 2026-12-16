@@ -41,7 +41,7 @@ fn block_solid_elevations_m(
 ) -> impl Iterator<Item = i16> {
     block_layout.block_cells(block).map(move |(row, column)| {
         let direction = block_layout.grid.sample_direction(block.face, row, column);
-        test_planet::solid_elevation_m(direction, seed)
+        test_planet::solid_elevation_m(direction, seed, block_layout.grid)
     })
 }
 
@@ -131,7 +131,10 @@ fn main() -> io::Result<()> {
     let block_vegetation = |block: BlockId| {
         block_layout.block_cells(block).map(move |(row, column)| {
             let direction = grid.sample_direction(block.face, row, column);
-            (direction, test_planet::solid_elevation_m(direction, seed))
+            (
+                direction,
+                test_planet::solid_elevation_m(direction, seed, grid),
+            )
         })
     };
     let climate = &climate;

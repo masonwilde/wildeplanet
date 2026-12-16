@@ -436,7 +436,7 @@ pub fn routed_water(
         &places,
         threads,
         || (),
-        |_, place| solid_elevation_m(direction(place), seed),
+        |_, place| solid_elevation_m(direction(place), seed, grid),
     );
     let radius_m = f64::from(radius_m);
     let runoff_m3_per_s: Vec<f64> = map_in_parallel(
@@ -584,6 +584,11 @@ mod tests {
         routed(seed).water
     }
 
+    /// The ground of seed 3 as the water was routed over it.
+    fn routed_ground_m(point: &ReachPoint) -> i16 {
+        solid_elevation_m(point_direction(point), 3, CubeGrid::new(CELLS_PER_SIDE))
+    }
+
     /// Whether a reach is the one that leaves a body.
     fn leaves_a_body(water: &Water, reach: usize) -> bool {
         let mut outlets = water.bodies.iter().filter_map(|body| body.outlet);
@@ -610,12 +615,12 @@ mod tests {
             let (last, upstream) = reach.points.split_last().unwrap();
             let sill = usize::from(leaves_a_body(&rivers, number));
             for point in &upstream[sill..] {
-                let ground_m = solid_elevation_m(point_direction(point), 3);
+                let ground_m = routed_ground_m(point);
                 assert!(!is_under_sea(ground_m), "a river in the sea");
                 assert!(point.bed_elevation_m <= f32::from(ground_m));
             }
             if reach.downstream == Downstream::Nothing {
-                let ground_m = solid_elevation_m(point_direction(last), 3);
+                let ground_m = routed_ground_m(last);
                 assert!(
                     is_under_sea(ground_m),
                     "a river ends on land at {ground_m} m"
@@ -629,7 +634,7 @@ mod tests {
     fn a_lake_stands_as_high_as_its_rim_over_ground_that_lies_under_it() {
         let water = rivers_of(3);
         assert!(!water.bodies.is_empty(), "no lakes");
-        let ground_m = |point: &ReachPoint| f32::from(solid_elevation_m(point_direction(point), 3));
+        let ground_m = |point: &ReachPoint| f32::from(routed_ground_m(point));
         let (mut flowed_into, mut left, mut rims_at_the_water) = (0, 0, 0);
         for reach in &water.reaches {
             if let Downstream::Body(body) = reach.downstream {
@@ -760,7 +765,7 @@ mod tests {
                 }
             }
             assert_eq!(reach.downstream, Downstream::Nothing, "a ring of rivers");
-            let mouth = solid_elevation_m(point_direction(reach.points.last().unwrap()), 3);
+            let mouth = routed_ground_m(reach.points.last().unwrap());
             assert!(is_under_sea(mouth), "a river ends on land at {mouth} m");
         }
         assert!(through_a_lake > 0, "no river runs through a lake");

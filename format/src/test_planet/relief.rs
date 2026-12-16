@@ -1,15 +1,20 @@
-//! The test planet's solid ground: layers of noise summed, and how each layer slopes and curves
-//! where a direction meets the planet's surface.
+//! The test planet's solid ground: broad layers of noise summed, the same on every grid, and
+//! under them finer layers of detail down to the finest a grid carries, rough on high ground
+//! and gentle by the sea. How each broad layer slopes and curves where a direction meets the
+//! planet's surface is what the wear, the bend and the strain are worked out from.
+
+use std::f64::consts::PI;
 
 use glam::{DMat3, DVec3};
 
+use crate::cube::CubeGrid;
 use crate::noise;
 
-/// How far over and under the sea the ground reaches, in metres.
-const RELIEF_M: f64 = 5_000.0;
+/// How far over and under the sea the broad ground reaches, in metres. A knob.
+const RELIEF_M: f64 = 7_000.0;
 
-/// How many layers of noise the ground is summed from.
-const NOISE_OCTAVES: u32 = 5;
+/// How many layers of noise the broad ground is summed from.
+const BROAD_OCTAVES: u32 = 5;
 
 /// How many of the widest layer's lattice points lie across the planet's radius.
 const NOISE_BASE_FREQUENCY: f64 = 2.0;
@@ -21,18 +26,61 @@ const NOISE_GAIN: f64 = 0.5;
 /// a lattice carries.
 const LATTICE_STEPS_PER_WAVELENGTH: f64 = 2.0;
 
+/// How many times as strong a layer of detail is on the highest ground as the broad layers'
+/// ladder of strengths would make it. A knob. With [`PLAINS_ROUGHNESS`], at 333,772 m and
+/// 16,384 cells a face, ground over 3,000 m has a median slope between neighbouring cells of
+/// 16° and land under 1,000 m one of 3° (measured with `relief_summary`). The slopes scale
+/// inversely with the radius, since the heights do not change with it.
+const DETAIL_STRENGTH: f64 = 6.0;
+
+/// The share of its full strength the detail has on ground at the sea and under it. A knob.
+const PLAINS_ROUGHNESS: f64 = 0.05;
+
+/// How high the broad ground stands where the detail has its full strength, in metres. A knob.
+const MOUNTAIN_HEIGHT_M: f64 = 3_000.0;
+
 /// How high the solid ground stands in a direction from the planet's centre, in whole metres
-/// over the sea at nought, the same for a seed on every grid.
-pub fn solid_elevation_m(direction: DVec3, seed: u32) -> i16 {
-    (RELIEF_M
-        * noise::fractal_noise(
-            direction,
-            seed,
-            NOISE_OCTAVES,
-            NOISE_BASE_FREQUENCY,
-            NOISE_GAIN,
-        ))
-    .round() as i16
+/// over the sea at nought: the broad ground, the same for a seed on every grid, with the
+/// detail this grid carries ([`octave_count`]).
+pub fn solid_elevation_m(direction: DVec3, seed: u32, grid: CubeGrid) -> i16 {
+    let broad_m = broad_elevation_m(direction, seed, BROAD_OCTAVES);
+    let detail_m: f64 = (BROAD_OCTAVES..octave_count(grid))
+        .map(|octave| layer_elevation_m(direction, seed, octave))
+        .sum();
+    let rounded_m = (broad_m + detail_m * DETAIL_STRENGTH * roughness(broad_m)).round();
+    rounded_m.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+}
+
+/// How many layers of noise a grid's ground is summed from: every layer that swings over two
+/// of its cells or more, and never fewer than the broad layers. A layer finer than that would
+/// only flicker from cell to cell.
+pub(super) fn octave_count(grid: CubeGrid) -> u32 {
+    // A layer's wavelength over a cell's width is the same at every radius: the widest layer
+    // swings over one radius and a face is a quarter turn wide.
+    let widest_wavelength_cells = f64::from(grid.cells_per_side()) * 2.0 / PI;
+    let mut count = 1;
+    while widest_wavelength_cells / noise::LACUNARITY.powi(count as i32) >= MIN_WAVELENGTH_CELLS {
+        count += 1;
+    }
+    count.max(BROAD_OCTAVES)
+}
+
+/// The fewest cells a layer of detail swings over, the least a grid shows as a rise and a fall.
+const MIN_WAVELENGTH_CELLS: f64 = 2.0;
+
+/// How strong a layer of noise is in the broad ladder, in metres for a value of one.
+fn layer_strength_m(octave: u32) -> f64 {
+    let broad_strength: f64 = (0..BROAD_OCTAVES)
+        .map(|octave| NOISE_GAIN.powi(octave as i32))
+        .sum();
+    RELIEF_M * NOISE_GAIN.powi(octave as i32) / broad_strength
+}
+
+/// The share of its full strength the detail has on broad ground this high: [`PLAINS_ROUGHNESS`]
+/// at the sea and under it, rising smoothly to all of it at [`MOUNTAIN_HEIGHT_M`].
+fn roughness(broad_m: f64) -> f64 {
+    let rise = (broad_m / MOUNTAIN_HEIGHT_M).clamp(0.0, 1.0);
+    PLAINS_ROUGHNESS + (1.0 - PLAINS_ROUGHNESS) * rise * rise * (3.0 - 2.0 * rise)
 }
 
 /// One layer of the ground's noise at one place.
@@ -48,14 +96,15 @@ pub(super) struct Layer {
     pub curvature_per_m: DMat3,
 }
 
-/// How each layer of the ground lies in a direction from the centre of a planet this large, the
-/// widest first. Summed, they are how [`solid_elevation_m`] lies before it is rounded.
+/// How each broad layer of the ground lies in a direction from the centre of a planet this
+/// large, the widest first. Summed, they are how [`broad_elevation_m`] of all the broad layers
+/// lies.
 pub(super) fn layers(direction: DVec3, seed: u32, radius_m: f64) -> impl Iterator<Item = Layer> {
     let along_ground = DMat3::IDENTITY - outer_product(direction, direction);
     noise::fractal_noise_layers(
         direction,
         seed,
-        NOISE_OCTAVES,
+        BROAD_OCTAVES,
         NOISE_BASE_FREQUENCY,
         NOISE_GAIN,
     )
@@ -76,20 +125,16 @@ pub(super) fn layers(direction: DVec3, seed: u32, radius_m: f64) -> impl Iterato
 
 /// The height of the ground's first few layers alone, the widest, in metres over nought.
 pub(super) fn broad_elevation_m(direction: DVec3, seed: u32, layer_count: u32) -> f64 {
-    let whole_strength: f64 = (0..NOISE_OCTAVES)
-        .map(|octave| NOISE_GAIN.powi(octave as i32))
-        .sum();
-    let broad_strength: f64 = (0..layer_count)
-        .map(|octave| NOISE_GAIN.powi(octave as i32))
-        .sum();
-    RELIEF_M * broad_strength / whole_strength
-        * noise::fractal_noise(
-            direction,
-            seed,
-            layer_count,
-            NOISE_BASE_FREQUENCY,
-            NOISE_GAIN,
-        )
+    (0..layer_count)
+        .map(|octave| layer_elevation_m(direction, seed, octave))
+        .sum()
+}
+
+/// The height one layer of noise adds in a direction, in metres, at its strength in the broad
+/// ladder.
+fn layer_elevation_m(direction: DVec3, seed: u32, octave: u32) -> f64 {
+    let frequency = NOISE_BASE_FREQUENCY * noise::LACUNARITY.powi(octave as i32);
+    layer_strength_m(octave) * noise::value_noise(direction * frequency, seed.wrapping_add(octave))
 }
 
 fn outer_product(one: DVec3, other: DVec3) -> DMat3 {
@@ -113,7 +158,7 @@ mod tests {
     }
 
     fn unrounded_elevation_m(direction: DVec3) -> f64 {
-        broad_elevation_m(direction, SEED, NOISE_OCTAVES)
+        broad_elevation_m(direction, SEED, BROAD_OCTAVES)
     }
 
     fn whole_slope(direction: DVec3) -> DVec3 {
@@ -180,12 +225,64 @@ mod tests {
         let wavelengths_m: Vec<f64> = layers(DVec3::X, SEED, RADIUS_M)
             .map(|layer| layer.wavelength_m)
             .collect();
-        assert_eq!(wavelengths_m.len(), NOISE_OCTAVES as usize);
+        assert_eq!(wavelengths_m.len(), BROAD_OCTAVES as usize);
         assert_eq!(wavelengths_m[0], RADIUS_M);
         assert!(
             wavelengths_m
                 .windows(2)
                 .all(|pair| pair[1] == pair[0] / 2.0)
+        );
+    }
+
+    #[test]
+    fn a_grid_carries_every_layer_that_swings_over_two_of_its_cells_and_no_finer() {
+        for cells_per_side in [256, 1_000, 4_096, 16_384] {
+            let count = octave_count(CubeGrid::new(cells_per_side));
+            let widest_wavelength_cells = f64::from(cells_per_side) * 2.0 / PI;
+            let wavelength_cells = |octave: u32| widest_wavelength_cells / 2f64.powi(octave as i32);
+            assert!(count > BROAD_OCTAVES, "no detail at {cells_per_side}");
+            assert!(wavelength_cells(count - 1) >= MIN_WAVELENGTH_CELLS);
+            assert!(wavelength_cells(count) < MIN_WAVELENGTH_CELLS);
+        }
+        assert_eq!(octave_count(CubeGrid::new(16)), BROAD_OCTAVES);
+    }
+
+    #[test]
+    fn a_grid_too_coarse_for_detail_has_the_broad_ground_alone_and_a_finer_one_more() {
+        let coarse = CubeGrid::new(16);
+        let fine = CubeGrid::new(16_384);
+        let mut differs = 0;
+        for direction in directions() {
+            let broad_m = broad_elevation_m(direction, SEED, BROAD_OCTAVES).round() as i16;
+            assert_eq!(solid_elevation_m(direction, SEED, coarse), broad_m);
+            differs += usize::from(solid_elevation_m(direction, SEED, fine) != broad_m);
+        }
+        assert!(differs > 0, "the fine grid has no detail");
+    }
+
+    #[test]
+    fn the_detail_is_rougher_on_high_ground_than_by_the_sea() {
+        let fine = CubeGrid::new(16_384);
+        let (mut by_the_sea, mut high) = (Vec::new(), Vec::new());
+        for n in 0..20_000 {
+            let t = f64::from(n) * 0.0137 + 0.37;
+            let direction =
+                DVec3::new(t.sin(), (t * 1.31).cos(), (t * 0.71).sin() + 0.2).normalize();
+            let broad_m = broad_elevation_m(direction, SEED, BROAD_OCTAVES);
+            let detail_m = (f64::from(solid_elevation_m(direction, SEED, fine)) - broad_m).abs();
+            if (0.0..MOUNTAIN_HEIGHT_M / 10.0).contains(&broad_m) {
+                by_the_sea.push(detail_m);
+            } else if broad_m >= MOUNTAIN_HEIGHT_M {
+                high.push(detail_m);
+            }
+        }
+        let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+        assert!(!by_the_sea.is_empty() && !high.is_empty());
+        assert!(
+            mean(&high) > 4.0 * mean(&by_the_sea),
+            "{} m high, {} m by the sea",
+            mean(&high),
+            mean(&by_the_sea)
         );
     }
 }
