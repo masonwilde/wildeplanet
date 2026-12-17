@@ -1261,6 +1261,13 @@ by band of height, worked out from `solid_elevation_m` with no file, at a spread
 every face. `--seed <n>` (1), `--radius-m <m>` (333772), `--cells <n>` (16384), `--places <n>`
 along each face side (256).
 
+**`directions_timing`** times a tile's directions, `directions_at` over the tile and
+`direction_at` point by point, and prints each one's median nanoseconds a tile. Run it with
+`--release --config profile.release.lto=false` to time it as a crate with no LTO calls it.
+`--cells <n>` (16384), `--tile-side <n>` (68), `--tiles-per-round <n>` (600), `--rounds <n>`
+(21). Measured on 17 December 2026 at the defaults: `directions_at` 9,460 ns a tile,
+`direction_at` 63,500 ns.
+
 **`test_planet_passes`** times what writing the test planet is made of, each into nothing:
 every cell's elevation alone, a field of one value, that field with the elevations worked out
 and thrown away, the climate under Earth's orbit, the biome field, the root depth field and the

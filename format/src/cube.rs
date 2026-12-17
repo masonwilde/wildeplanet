@@ -195,7 +195,11 @@ impl CubeGrid {
     /// face's plane; a coordinate run off the face keeps turning at the same pace, so a step of
     /// many samples past an edge still lands about that many samples round the sphere.
     pub fn direction_at(self, face: Face, u: f64, v: f64) -> DVec3 {
-        direction_from_turns(face, self.coordinate_turn(u), self.coordinate_turn(v))
+        direction_from_turns(
+            FaceBasis::new(face),
+            self.coordinate_turn(u),
+            self.coordinate_turn(v),
+        )
     }
 
     /// [`Self::direction_at`] for every pair of a row of `us` and a column of `vs`, each `v` in
@@ -207,11 +211,12 @@ impl CubeGrid {
         us: &'a [f64],
         vs: &'a [f64],
     ) -> impl Iterator<Item = DVec3> + 'a {
+        let basis = FaceBasis::new(face);
         let u_turns: Arc<[(f64, f64)]> = us.iter().map(|&u| self.coordinate_turn(u)).collect();
         vs.iter().flat_map(move |&v| {
             let v_turn = self.coordinate_turn(v);
             let row_turns = Arc::clone(&u_turns);
-            (0..row_turns.len()).map(move |i| direction_from_turns(face, row_turns[i], v_turn))
+            (0..row_turns.len()).map(move |i| direction_from_turns(basis, row_turns[i], v_turn))
         })
     }
 
@@ -377,9 +382,27 @@ fn face_span_m(radius_m: f64) -> f64 {
 /// The direction a face coordinate points, from the sine and cosine of how far each of its two
 /// coordinates is turned. The one place [`CubeGrid::direction_at`] and
 /// [`CubeGrid::directions_at`] combine them, so the two agree to the bit.
-fn direction_from_turns(face: Face, (su, cu): (f64, f64), (sv, cv): (f64, f64)) -> DVec3 {
-    let (u_axis, v_axis) = face.axes();
-    (face.normal() * (cu * cv) + u_axis * (su * cv) + v_axis * (cu * sv)).normalize()
+fn direction_from_turns(basis: FaceBasis, (su, cu): (f64, f64), (sv, cv): (f64, f64)) -> DVec3 {
+    (basis.normal * (cu * cv) + basis.u_axis * (su * cv) + basis.v_axis * (cu * sv)).normalize()
+}
+
+/// A face's normal and its two axes, looked up once for every direction worked out on it.
+#[derive(Clone, Copy)]
+struct FaceBasis {
+    normal: DVec3,
+    u_axis: DVec3,
+    v_axis: DVec3,
+}
+
+impl FaceBasis {
+    fn new(face: Face) -> Self {
+        let (u_axis, v_axis) = face.axes();
+        Self {
+            normal: face.normal(),
+            u_axis,
+            v_axis,
+        }
+    }
 }
 
 /// One of a face's two axes: `U` counts columns and `V` counts rows.
