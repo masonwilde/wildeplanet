@@ -720,6 +720,7 @@ re-exported at the crate root.
 | `.sample_index(face, row, column)` | the sample's place in grid order |
 | `.sample_at(index)` | the face, row and column of the sample at a place in grid order. Panics past the last |
 | `.sample_direction(face, row, column)`, `.direction_at(face, u, v)` | a direction from the centre |
+| `.directions_at(face, us, vs)` | `direction_at` for every `(us[i], vs[j])`, bit for bit, at `j * us.len() + i`; each coordinate's sine and cosine once |
 | `.face_and_coordinates(dir)`, `.face_coordinates(face, dir)` | the face and `(u, v)` a direction falls at |
 | `.sample_containing(dir)` | the `(face, row, column)` of the cell a direction falls in |
 | `.cell_solid_angle(row, column)`, `.coordinate_angle_rad(coordinate)` | a cell's solid angle; a coordinate's angle from the face's middle |

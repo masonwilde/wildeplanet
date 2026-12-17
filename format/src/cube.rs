@@ -14,6 +14,7 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::io;
+use std::sync::Arc;
 
 use glam::DVec3;
 
@@ -194,11 +195,30 @@ impl CubeGrid {
     /// face's plane; a coordinate run off the face keeps turning at the same pace, so a step of
     /// many samples past an edge still lands about that many samples round the sphere.
     pub fn direction_at(self, face: Face, u: f64, v: f64) -> DVec3 {
-        let (u_axis, v_axis) = face.axes();
-        let (u_rad, v_rad) = (self.coordinate_angle_rad(u), self.coordinate_angle_rad(v));
-        let (su, cu) = (libm::sin(u_rad), libm::cos(u_rad));
-        let (sv, cv) = (libm::sin(v_rad), libm::cos(v_rad));
-        (face.normal() * (cu * cv) + u_axis * (su * cv) + v_axis * (cu * sv)).normalize()
+        direction_from_turns(face, self.coordinate_turn(u), self.coordinate_turn(v))
+    }
+
+    /// [`Self::direction_at`] for every pair of a row of `us` and a column of `vs`, each `v` in
+    /// turn and every `u` along it, so `(us[i], vs[j])` comes at `j * us.len() + i`. Bit for bit
+    /// the scalar method's directions, with each coordinate's sine and cosine worked out once.
+    pub fn directions_at<'a>(
+        self,
+        face: Face,
+        us: &'a [f64],
+        vs: &'a [f64],
+    ) -> impl Iterator<Item = DVec3> + 'a {
+        let u_turns: Arc<[(f64, f64)]> = us.iter().map(|&u| self.coordinate_turn(u)).collect();
+        vs.iter().flat_map(move |&v| {
+            let v_turn = self.coordinate_turn(v);
+            let row_turns = Arc::clone(&u_turns);
+            (0..row_turns.len()).map(move |i| direction_from_turns(face, row_turns[i], v_turn))
+        })
+    }
+
+    /// The sine and cosine of [`Self::coordinate_angle_rad`].
+    fn coordinate_turn(self, coordinate: f64) -> (f64, f64) {
+        let angle_rad = self.coordinate_angle_rad(coordinate);
+        (libm::sin(angle_rad), libm::cos(angle_rad))
     }
 
     /// The face a direction falls on and its coordinate there, each from nought to
@@ -354,6 +374,14 @@ fn face_span_m(radius_m: f64) -> f64 {
     radius_m * FRAC_PI_2
 }
 
+/// The direction a face coordinate points, from the sine and cosine of how far each of its two
+/// coordinates is turned. The one place [`CubeGrid::direction_at`] and
+/// [`CubeGrid::directions_at`] combine them, so the two agree to the bit.
+fn direction_from_turns(face: Face, (su, cu): (f64, f64), (sv, cv): (f64, f64)) -> DVec3 {
+    let (u_axis, v_axis) = face.axes();
+    (face.normal() * (cu * cv) + u_axis * (su * cv) + v_axis * (cu * sv)).normalize()
+}
+
 /// One of a face's two axes: `U` counts columns and `V` counts rows.
 #[derive(Clone, Copy)]
 enum Axis {
@@ -372,6 +400,29 @@ mod tests {
         Face::ALL.into_iter().flat_map(move |face| {
             (0..n).flat_map(move |row| (0..n).map(move |column| (face, row, column)))
         })
+    }
+
+    #[test]
+    fn directions_at_gives_direction_at_bit_for_bit_along_each_row_in_turn() {
+        let n = f64::from(GRID.cells_per_side());
+        let us = [-1.5, -0.0, 0.0, 0.5, 3.25, n - 0.5, n, n + 0.75];
+        let vs = [-0.25, 0.0, 2.5, n, n + 1.0];
+        for face in Face::ALL {
+            let batched: Vec<DVec3> = GRID.directions_at(face, &us, &vs).collect();
+            let scalar: Vec<DVec3> = vs
+                .iter()
+                .flat_map(|&v| us.iter().map(move |&u| GRID.direction_at(face, u, v)))
+                .collect();
+            let bits = |directions: &[DVec3]| -> Vec<[u64; 3]> {
+                directions
+                    .iter()
+                    .map(|d| [d.x.to_bits(), d.y.to_bits(), d.z.to_bits()])
+                    .collect()
+            };
+            assert_eq!(bits(&batched), bits(&scalar));
+            assert_eq!(GRID.directions_at(face, &[], &vs).count(), 0);
+            assert_eq!(GRID.directions_at(face, &us, &[]).count(), 0);
+        }
     }
 
     #[test]
