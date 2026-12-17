@@ -221,6 +221,7 @@ impl CubeGrid {
     }
 
     /// The sine and cosine of [`Self::coordinate_angle_rad`].
+    #[inline]
     fn coordinate_turn(self, coordinate: f64) -> (f64, f64) {
         let angle_rad = self.coordinate_angle_rad(coordinate);
         (libm::sin(angle_rad), libm::cos(angle_rad))
@@ -382,6 +383,7 @@ fn face_span_m(radius_m: f64) -> f64 {
 /// The direction a face coordinate points, from the sine and cosine of how far each of its two
 /// coordinates is turned. The one place [`CubeGrid::direction_at`] and
 /// [`CubeGrid::directions_at`] combine them, so the two agree to the bit.
+#[inline]
 fn direction_from_turns(basis: FaceBasis, (su, cu): (f64, f64), (sv, cv): (f64, f64)) -> DVec3 {
     (basis.normal * (cu * cv) + basis.u_axis * (su * cv) + basis.v_axis * (cu * sv)).normalize()
 }
