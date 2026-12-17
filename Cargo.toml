@@ -5,7 +5,7 @@ members = ["format", "preview"]
 # The version of every crate here, which is the last tag. It moves in the commit that is
 # tagged.
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 
 # The test planet's noise visits every cell, so even the test build is optimised.
 [profile.dev]
