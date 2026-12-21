@@ -33,15 +33,14 @@ use crate::curve::{mirrored_through, place_between};
 use crate::pieces::{DeflatedPiece, PieceLocation, description_len_with_pieces};
 use crate::planet::{PlanetReader, PlanetWriter, SectionKind};
 use crate::read_at::{PositionedReader, ReadAt};
+pub use crate::tile_index::{DEFAULT_INDEX_CELLS_PER_SIDE, MAX_INDEX_CELLS_PER_SIDE};
+use crate::tile_index::{
+    PIECE_BYTES, PieceRun, TileLists, check_index_grid, decode_index_grid, decode_piece,
+    line_tiles, not_an_index,
+};
 
 /// What the water's section is named.
 pub const SECTION_NAME: &str = "water";
-
-/// The tiles a face side of the index a writer is given unless it has reason for another.
-pub const DEFAULT_INDEX_CELLS_PER_SIDE: u32 = 128;
-
-/// The most tiles a face side an index has, which bounds what a reader holds for it: eight\n/// bytes a tile, 50 MB at this many (worked out).
-pub const MAX_INDEX_CELLS_PER_SIDE: u32 = 1024;
 
 /// How many bytes the section's description opens with: how many reaches, how many points,
 /// how many bodies, the index's tiles a face side, and how many pieces the reaches lie in
@@ -69,10 +68,6 @@ const NO_REACH: u32 = u32::MAX;
 
 /// The fewest points a reach has: where it starts and where it ends.
 const MIN_REACH_POINTS: usize = 2;
-
-/// How many bytes of reaches or of bodies a piece is filled to before the next is begun. A
-/// reader after one reach inflates this much.
-const PIECE_BYTES: usize = 64 * 1024;
 
 /// What a reach flows into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -553,163 +548,6 @@ impl StoredReach {
     }
 }
 
-/// Every reach or body of a piece's bytes, which must be this many.
-fn decode_piece<T>(
-    bytes: &[u8],
-    count: usize,
-    decode: impl Fn(&mut ByteReader<'_>) -> io::Result<T>,
-) -> io::Result<Vec<T>> {
-    let mut rest = ByteReader(bytes);
-    let mut decoded = Vec::new();
-    while !rest.is_empty() {
-        decoded.push(decode(&mut rest)?);
-    }
-    if decoded.len() != count {
-        return Err(malformed("a piece that does not hold what it is said to"));
-    }
-    Ok(decoded)
-}
-
-/// How a list of reaches or of bodies is cut into pieces that follow one another.
-#[derive(Clone, Debug, PartialEq)]
-struct PieceRun {
-    /// How many reaches or bodies there are in all.
-    count: u32,
-    /// The number of the first in each piece, rising from nought.
-    first_numbers: Vec<u32>,
-}
-
-impl PieceRun {
-    /// Cuts this many reaches or bodies into pieces, `encode` appending the one of a number,
-    /// a new piece begun once the last holds `piece_bytes`. Gives the pieces' bytes too.
-    fn cut(
-        count: u32,
-        piece_bytes: usize,
-        encode: impl Fn(u32, &mut Vec<u8>),
-    ) -> (PieceRun, Vec<Vec<u8>>) {
-        let mut first_numbers = Vec::new();
-        let mut pieces: Vec<Vec<u8>> = Vec::new();
-        for number in 0..count {
-            if pieces.last().is_none_or(|piece| piece.len() >= piece_bytes) {
-                first_numbers.push(number);
-                pieces.push(Vec::new());
-            }
-            encode(number, pieces.last_mut().expect("a piece was begun"));
-        }
-        let run = PieceRun {
-            count,
-            first_numbers,
-        };
-        (run, pieces)
-    }
-
-    fn piece_count(&self) -> usize {
-        self.first_numbers.len()
-    }
-
-    /// A run of this many in this many pieces from a description's first numbers, refusing
-    /// first numbers that do not begin at nought and rise within the count, and pieces of
-    /// nothing.
-    fn decode(rest: &mut ByteReader<'_>, count: u32, piece_count: usize) -> io::Result<PieceRun> {
-        if piece_count.saturating_mul(size_of::<u32>()) > rest.0.len() {
-            return Err(malformed("water in more pieces than it describes"));
-        }
-        let first_numbers: Vec<u32> = (0..piece_count)
-            .map(|_| rest.u32())
-            .collect::<io::Result<_>>()?;
-        let rises = first_numbers.windows(2).all(|pair| pair[0] < pair[1]);
-        let begins_at_nought = first_numbers.first().is_none_or(|&first| first == 0);
-        let ends_within = first_numbers.last().is_none_or(|&last| last < count);
-        if !rises || !begins_at_nought || !ends_within || (count > 0) != (piece_count > 0) {
-            return Err(malformed("pieces of water that do not follow one another"));
-        }
-        Ok(PieceRun {
-            count,
-            first_numbers,
-        })
-    }
-
-    /// The piece the one of a number lies in and its place among that piece's.
-    fn piece_of(&self, number: u32) -> (usize, usize) {
-        let piece = self.first_numbers.partition_point(|&first| first <= number) - 1;
-        (piece, (number - self.first_numbers[piece]) as usize)
-    }
-
-    /// How many a piece holds.
-    fn count_in(&self, piece: usize) -> usize {
-        let end = self.first_numbers.get(piece + 1).copied();
-        (end.unwrap_or(self.count) - self.first_numbers[piece]) as usize
-    }
-}
-
-/// For each tile of a grid, a list of numbers.
-#[derive(Clone, Debug, PartialEq)]
-struct TileLists {
-    /// For each tile in grid order, where its list begins in `numbers`, and after the last
-    /// tile where they all end.
-    starts: Vec<u32>,
-    /// The lists one after another, each rising.
-    numbers: Vec<u32>,
-}
-
-impl TileLists {
-    /// The lists of a grid of this many tiles from pairs of a tile and a number in its list.
-    fn new(tile_count: usize, mut listed: Vec<(u32, u32)>) -> TileLists {
-        listed.sort_unstable();
-        let mut starts = vec![0u32; tile_count + 1];
-        for &(tile, _) in &listed {
-            starts[tile as usize + 1] += 1;
-        }
-        for tile in 0..tile_count {
-            starts[tile + 1] += starts[tile];
-        }
-        TileLists {
-            starts,
-            numbers: listed.into_iter().map(|(_, number)| number).collect(),
-        }
-    }
-
-    fn of_tile(&self, tile: usize) -> &[u32] {
-        &self.numbers[self.starts[tile] as usize..self.starts[tile + 1] as usize]
-    }
-
-    fn encode(&self, into: &mut Vec<u8>) {
-        let numbers = self.starts.iter().chain(&self.numbers);
-        into.extend(numbers.flat_map(|number| number.to_le_bytes()));
-    }
-
-    /// The next lists of an index's bytes, for this many tiles and of numbers under
-    /// `number_count`, refusing bytes that are not a start a tile and one more, starts that
-    /// do not rise to the count of what follows, and a number that is not under.
-    fn decode(
-        rest: &mut ByteReader<'_>,
-        tile_count: usize,
-        number_count: u32,
-    ) -> io::Result<TileLists> {
-        let not_an_index = || malformed("a water index that is not one");
-        let numbers = |count: usize, rest: &mut ByteReader<'_>| {
-            if count.saturating_mul(size_of::<u32>()) > rest.0.len() {
-                return Err(not_an_index());
-            }
-            (0..count)
-                .map(|_| rest.u32())
-                .collect::<io::Result<Vec<u32>>>()
-        };
-        let starts = numbers(tile_count + 1, rest)?;
-        let rises = starts.windows(2).all(|pair| pair[0] <= pair[1]);
-        if starts[0] != 0 || !rises {
-            return Err(not_an_index());
-        }
-        let numbers = numbers(starts[tile_count] as usize, rest)?;
-        if numbers.iter().any(|&number| number >= number_count) {
-            return Err(malformed(
-                "a water index naming a reach or a body there is not",
-            ));
-        }
-        Ok(TileLists { starts, numbers })
-    }
-}
-
 /// The reaches that run in or beside each tile of a grid, and the bodies that lie in each.
 #[derive(Clone, Debug, PartialEq)]
 struct Index {
@@ -724,23 +562,13 @@ impl Index {
     fn new(water: &Water, grid: CubeGrid) -> Index {
         let curves = water.curves();
         let mut reaches_listed: Vec<(u32, u32)> = Vec::new();
-        let mut tiles_of_reach: Vec<u32> = Vec::new();
         for number in 0..water.reaches.len() {
             let curve = curves.curve(number);
-            for segment in 0..curve.segment_count() {
-                let points = curve.points();
-                let from = points[segment].place().normalize();
-                let to = points[segment + 1].place().normalize();
-                let steps = tiles::step_count(grid, from, to);
-                for step in 0..=steps {
-                    let share = f64::from(step) / f64::from(steps);
-                    let place = curve.place_at(segment, share).direction;
-                    tiles::push_tiles_round(grid, place, &mut tiles_of_reach);
-                }
-            }
-            tiles_of_reach.sort_unstable();
-            tiles_of_reach.dedup();
-            reaches_listed.extend(tiles_of_reach.drain(..).map(|tile| (tile, number as u32)));
+            let places: Vec<DVec3> = curve.points().iter().map(ReachPoint::place).collect();
+            let tiles = line_tiles(grid, &places, |segment, share| {
+                curve.place_at(segment, share).direction
+            });
+            reaches_listed.extend(tiles.into_iter().map(|tile| (tile, number as u32)));
         }
         let bodies_listed = water
             .bodies
@@ -772,7 +600,7 @@ impl Index {
         let reaches = TileLists::decode(&mut rest, tile_count, description.reaches.count)?;
         let bodies = TileLists::decode(&mut rest, tile_count, description.bodies.count)?;
         if !rest.is_empty() {
-            return Err(malformed("a water index that is not one"));
+            return Err(not_an_index());
         }
         Ok(Index { reaches, bodies })
     }
@@ -825,14 +653,11 @@ impl Description {
         if u64::from(reach_count) + u64::from(body_count) > MAX_NUMBERED {
             return Err(malformed("more reaches and bodies than a file counts"));
         }
-        let index_cells_per_side = rest.u32()?;
-        if !(1..=MAX_INDEX_CELLS_PER_SIDE).contains(&index_cells_per_side) {
-            return Err(malformed("a water index of no tiles or too many"));
-        }
+        let index_grid = decode_index_grid(rest)?;
         let (reach_pieces, body_pieces) = (rest.u32()? as usize, rest.u32()? as usize);
         Ok(Description {
             point_count,
-            index_grid: CubeGrid::new(index_cells_per_side),
+            index_grid,
             reaches: PieceRun::decode(rest, reach_count, reach_pieces)?,
             bodies: PieceRun::decode(rest, body_count, body_pieces)?,
         })
@@ -878,9 +703,7 @@ impl<W: Write> PlanetWriter<W> {
         water.validate()?;
         let point_count = u32::try_from(water.point_count())
             .map_err(|_| malformed("more reach points than a file counts"))?;
-        if index_grid.cells_per_side() > MAX_INDEX_CELLS_PER_SIDE {
-            return Err(malformed("a water index of no tiles or too many"));
-        }
+        check_index_grid(index_grid)?;
         let greatest_inflows = water.greatest_inflows();
         let reach_count = water.reaches.len() as u32;
         let (reaches, mut pieces) = PieceRun::cut(reach_count, piece_bytes, |number, into| {

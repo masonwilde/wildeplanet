@@ -536,12 +536,13 @@ runs from its point `n` to the next.
 | more than `u32::MAX` − 16 reaches and bodies | `more reaches and bodies than a file counts` |
 | counts in the description that are not the section's | `water that is not what its description counts` |
 | a section named `water` of another kind | `a section named water that is no water` |
-| an index of no tiles or of more than 1,024 a face side | `a water index of no tiles or too many` |
-| first numbers that do not begin at 0 and rise, or pieces of reaches or bodies where there are none | `pieces of water that do not follow one another` |
+| an index of no tiles or of more than 1,024 a face side | `a tile index of no tiles or too many` |
+| more pieces described than the description has bytes for | `a section in more pieces than it describes` |
+| first numbers that do not begin at 0 and rise, or pieces of reaches or bodies where there are none | `pieces that do not follow one another` |
 | a piece that holds another count than the first numbers say | `a piece that does not hold what it is said to` |
 | a reach saying more points than its piece has bytes for, an outline more corners | `a reach of more points than its piece holds`, `an outline of more corners than its piece holds` |
-| index bytes that are not, twice over, a start a tile and one more, rising to the count of the numbers after | `a water index that is not one` |
-| an index naming a reach or a body past the last | `a water index naming a reach or a body there is not` |
+| index bytes that are not, twice over, a start a tile and one more, rising to the count of the numbers after | `a tile index that is not one` |
+| an index naming a reach or a body past the last | `a tile index naming one there is not` |
 | on reading the whole: a reach stored as following another than the one bringing it the most water | `a reach said to follow another than brings it the most water` |
 | `WaterReader` asked for a number past the last | `a reach or a body there is not` |
 

@@ -23,4 +23,5 @@ pub mod planet_ground;
 pub mod read_at;
 pub mod root_depth;
 pub mod test_planet;
+mod tile_index;
 pub mod water;
