@@ -18,6 +18,7 @@ mod ridges;
 mod river_routing;
 mod soil;
 mod strain;
+mod summits;
 mod wear;
 
 use std::io::{self, Write};
@@ -29,6 +30,7 @@ use self::climate::Climate;
 use self::province::PROVINCES;
 use self::relief::Layer;
 pub use self::relief::solid_elevation_m;
+pub use self::summits::point_landforms;
 pub use self::river_routing::{RoutedWater, routed_water};
 use self::strain::BROAD_LAYER_COUNT;
 use crate::biome::{self, Biome};
@@ -200,7 +202,8 @@ fn block_solid_elevations_m(
 }
 
 /// Writes the orbit, the water [`routed_water`] gives and its `drains_to`, the cliffs, ridges
-/// and valley floors [`landforms`] finds, the ground
+/// and valley floors [`landforms`] finds and the summits and passes [`point_landforms`] finds
+/// on the ridges, the ground
 /// [`planet`] holds, the [`Climate`] of the two as a
 /// `temperature` and a `rain`, and the `biome` and `root_depth` that climate grows on each of
 /// the ground's cells. It holds the climate and the blocks being deflated and never the whole
@@ -227,7 +230,9 @@ pub fn write(
     let index_grid = CubeGrid::new(DEFAULT_INDEX_CELLS_PER_SIDE.min(grid.cells_per_side()));
     let RoutedWater { water, drains_to } = routed_water(seed, radius_m, &climate, grid)?;
     writer.write_water(&water, index_grid)?;
-    writer.write_landforms(&landforms(seed, radius_m, grid), index_grid)?;
+    let landforms = landforms(seed, radius_m, grid);
+    writer.write_landforms(&landforms, index_grid)?;
+    writer.write_point_landforms(&point_landforms(&landforms, radius_m), index_grid)?;
     writer.write_field(&drains_to)?;
     let mut ground = writer.begin_ground(layout)?;
     ground.write_every_block(|id: BlockId, block: &mut Block| {

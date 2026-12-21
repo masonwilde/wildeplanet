@@ -26,7 +26,7 @@ pub(crate) const PIECE_BYTES: usize = 64 * 1024;
 
 /// How much narrower than the widest the narrowest tile of a grid is, at the least
 /// (`CubeGrid`: 0.71 beside the middle of a face's edge).
-const NARROWEST_TILE_SHARE: f64 = 0.7;
+pub(crate) const NARROWEST_TILE_SHARE: f64 = 0.7;
 
 /// How many places a tile's width a line is looked at.
 const PLACES_PER_TILE_WIDTH: f64 = 2.0;

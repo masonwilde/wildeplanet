@@ -1,12 +1,15 @@
 //! Prints the test planet's landforms to read by eye, kind by kind: how many lines, how long,
-//! how many close on themselves, and how far each point's top stands over its foot, worked out
-//! with no file.
+//! how many close on themselves, and how far each point's top stands over its foot; then its
+//! summits and passes, and how many ridges hold two summits a pass could lie between. Worked
+//! out with no file.
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use clap::Parser;
 use wildeplanet_format::cube::CubeGrid;
-use wildeplanet_format::landforms::LandformLine;
+use wildeplanet_format::landforms::{LandformLine, Landforms, RIDGE};
+use wildeplanet_format::point_landforms::{self, PointLandforms};
 use wildeplanet_format::test_planet;
 
 /// Prints the test planet's landforms.
@@ -45,6 +48,53 @@ fn main() {
             .collect();
         print_kind(name, &lines, f64::from(radius_m));
     }
+    let started = Instant::now();
+    let points = test_planet::point_landforms(&landforms, radius_m);
+    println!("points found in {:.1} s", started.elapsed().as_secs_f64());
+    for (kind, name) in points.kinds.iter().enumerate() {
+        let elevations_m: Vec<f64> = points
+            .points
+            .iter()
+            .filter(|point| usize::from(point.kind) == kind)
+            .map(|point| f64::from(point.elevation_m))
+            .collect();
+        println!("{name}: {} points", elevations_m.len());
+        print_shares("  elevation, m", elevations_m);
+    }
+    print_summits_a_ridge(&landforms, &points);
+}
+
+/// How many ridge lines hold no summit, one, and two or more, and how many pairs of summits
+/// run one after another along a ridge: those a pass can lie between.
+fn print_summits_a_ridge(landforms: &Landforms, points: &PointLandforms) {
+    let (Some(ridge), Some(summit)) = (
+        landforms.kind_number(RIDGE),
+        points.kind_number(point_landforms::SUMMIT),
+    ) else {
+        return;
+    };
+    let summits: HashSet<[u32; 3]> = points
+        .points
+        .iter()
+        .filter(|point| point.kind == summit)
+        .map(|point| point.direction.map(f32::to_bits))
+        .collect();
+    let mut lines_by_summits = [0usize; 3];
+    let mut pairs = 0;
+    for line in landforms.lines.iter().filter(|line| line.kind == ridge) {
+        let on_line = line
+            .points
+            .iter()
+            .filter(|point| summits.contains(&point.direction.map(f32::to_bits)))
+            .count();
+        lines_by_summits[on_line.min(2)] += 1;
+        pairs += on_line.saturating_sub(1);
+    }
+    let [none, one, more] = lines_by_summits;
+    println!(
+        "ridge lines with no summit {none}, one {one}, two or more {more}; \
+         summits one after another along a ridge {pairs}"
+    );
 }
 
 fn print_kind(name: &str, lines: &[&LandformLine], radius_m: f64) {

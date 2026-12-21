@@ -1230,7 +1230,8 @@ climate the orbit and the ground give and the biome and root depth that climate 
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
 | `routed_water(seed, radius_m, &Climate, ground_grid)` | a `RoutedWater { water, drains_to }`: the planet's `Water` and the `drains_to` field of it, below |
 | `landforms(seed, radius_m, ground_grid)` | the planet's `Landforms`: its cliffs, ridges and valley floors, below |
-| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, the landforms, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
+| `point_landforms(&Landforms, radius_m)` | the `PointLandforms` on those ridges: summits and passes, below |
+| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, the landforms, the point landforms, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
 | `.years(direction, elevation_m)` | the `koppen::Year` on ground that high and the one at sea level under it |
@@ -1341,6 +1342,21 @@ turned upside down:
 - Measured on the default planet (2026-12-21): 5,572 ridges, 110,545 points, 27,498 km, none
   closed, median 3.9 km, 99 % under 16.7 km, the longest 31.6 km; top over foot median
   33.9 m, 99 % under 84.7 m. 5,066 valley floors, alike. All three kinds found in 2.1 s.
+
+**The summits and passes** (`point_landforms(&Landforms, radius_m)`, `summits.rs`), found on
+the ridge lines and written with the water's index grid, kinds `summit`, `pass`:
+
+- A summit is a ridge point higher than every other ridge point within `SUMMIT_RADIUS_M`
+  (5,000 m, a guess), on its line or another; of two at one height the first met. A fork's
+  point, in each line from the fork, is one point.
+- A pass is the lowest point of a ridge line between two summits one after another along it,
+  where it dips at least `MIN_PASS_DEPTH_M` (50 m, a guess) under the lower. A ridge is cut
+  into lines at its forks, so no pass is found between summits on two branches.
+- Each stands at its ridge point's top, the smoothed ground's.
+- Measured on the default planet (2026-12-21): 2,247 summits, median 2,150 m; 23 passes.
+  Of 5,572 ridge lines, 3,293 hold no summit, 2,253 one and 26 two or more, and 23 of those
+  26 pairs of summits dip 50 m or more between: the summits' radius against lines of median
+  3.9 km, not the dip, is what keeps passes few. Found in 0.1 s.
 
 **The climate**, each step reading only those before it. Distances in the belts and the rain
 are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
@@ -1487,7 +1503,9 @@ along each face side (256), `--across-cells <n>` between a slope's ends (1).
 
 **`landform_summary`** prints the test planet's landforms, `test_planet::landforms`, with no
 file, kind by kind: how many lines and points, how many closed, and by share the top over the
-foot, the line length and the points a line. `--seed <n>` (1), `--radius-m <m>` (333772),
+foot, the line length and the points a line; then the summits and passes,
+`test_planet::point_landforms`, by share their elevation, and how many ridge lines hold no
+summit, one and two or more. `--seed <n>` (1), `--radius-m <m>` (333772),
 `--cells <n>` (16384).
 
 **`directions_timing`** times a tile's directions, `directions_at` over the tile and
