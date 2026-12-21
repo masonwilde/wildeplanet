@@ -561,14 +561,22 @@ One section named `landforms` (`landforms::SECTION_NAME`), kind 5: lines where t
 something its cells' means cannot say, each of a kind the section names. Optional.
 
 - **Kinds** are names the section lists, a line naming one by its place. A new kind is a new
-  name and no new version. The first is `cliff` (`CLIFF`): the drop from the top to the foot
-  stands there as a face, where the cells spread it over their width.
+  name and no new version. A point's top and foot mean what its kind says:
+
+  | Kind | Constant | Top | Foot |
+  |---|---|---|---|
+  | `cliff` | `CLIFF` | the face's top | its foot, on the line's right |
+  | `ridge` | `RIDGE` | the crest | the mean of the ground either side |
+  | `valley floor` | `VALLEY_FLOOR` | the mean of the ground either side | the floor |
+
+  A cliff's drop stands as a face where the cells spread it over their width. How far out a
+  ridge's or valley's sides are taken is the writer's.
 - **A line** is two or more points, three or more closed, on the curve through them (Curves,
   above), closed lines running on from the last point back to the first.
-- **A point** is a direction, the ground's height at the top of the face and at its foot.
-  Heights run straight between points.
-- **The foot is on the right** walking along the line, seen from outside the planet
-  (`Curve::right_at`).
+- **A point** is a direction, a top and a foot, the top no lower. Heights run straight between
+  points.
+- **A cliff's foot is on the right** walking along the line, seen from outside the planet
+  (`Curve::right_at`). A ridge and a valley floor face both ways.
 - **Left to the writer**: whether the heights agree with the ground's cells, whether lines
   cross, how close points are.
 
@@ -1054,7 +1062,7 @@ where each block lies. Every read is through `&self`.
 
 | Item | Does |
 |---|---|
-| `SECTION_NAME`, `CLIFF` | `landforms`; `cliff` |
+| `SECTION_NAME`, `CLIFF`, `RIDGE`, `VALLEY_FLOOR` | `landforms`; `cliff`, `ridge`, `valley floor` |
 | `LandformPoint { direction, top_elevation_m, foot_elevation_m }`, `.place()` | a point of a line; its unit direction |
 | `LandformLine { kind, is_closed, points }` | a line of one kind, by its place in the kinds |
 | `.curve()` | the `Curve` it runs on. Panics for a line `validate` refuses |
@@ -1145,7 +1153,7 @@ climate the orbit and the ground give and the biome and root depth that climate 
 | `is_under_sea(solid_elevation_m: i16)` | whether the test planet marks a cell sea: every cell whose ground is under 0, joined to the rest or not |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
 | `routed_water(seed, radius_m, &Climate, ground_grid)` | a `RoutedWater { water, drains_to }`: the planet's `Water` and the `drains_to` field of it, below |
-| `landforms(seed, radius_m, ground_grid)` | the planet's `Landforms`: its cliffs, below |
+| `landforms(seed, radius_m, ground_grid)` | the planet's `Landforms`: its cliffs, ridges and valley floors, below |
 | `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, the landforms, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
@@ -1210,10 +1218,18 @@ ground's if narrower, so a wider ground has the same rivers and lakes.
   sets how many rivers there are.
 - A bed starts at the cell's solid elevation and is cut down to the lowest bed upstream of it,
   so a river leaving a hollow runs through its rim in a gorge.
+- A reach begins at a river's head, at each confluence and where a river leaves a lake, and
+  has a point at each cell's middle. A river's last point is the sea cell it reaches, its bed
+  at 0.
+- Across ground the flood levelled, a river runs straight along the grid's rows, columns and
+  diagonals.
 
-**The cliffs** (`landforms(seed, radius_m, ground_grid)`), found on a grid of
-`CLIFF_CELLS_PER_SIDE` (2,048) cells a face or the ground's if narrower, at the ground grid's
-own heights (`solid_elevation_m` on the ground's grid at the cliff grid's cell middles):
+**The landforms** (`landforms(seed, radius_m, ground_grid)`), found on a grid of
+`LANDFORM_CELLS_PER_SIDE` (2,048) cells a face or the ground's if narrower, at the ground
+grid's own heights (`solid_elevation_m` on the ground's grid at the landform grid's cell
+middles), written with the water's index grid, kinds `cliff`, `ridge`, `valley floor`.
+
+**The cliffs** (`cliffs.rs`):
 
 - A cell's side is a piece of cliff where the ground drops across it more steeply than
   `CLIFF_SLOPE_DEG` (30°) between the two cells' middles. Measured with `relief_summary
@@ -1224,15 +1240,31 @@ own heights (`solid_elevation_m` on the ground's grid at the cliff grid's cell m
 - Pieces join where one begins at the corner the last ends at, or failing that at another
   corner of a cell meeting there: a cliff slantwise to the grid steps across it.
 - Lines of fewer than `MIN_CLIFF_SIDES` (4, a guess) are dropped.
-- Written with the water's index grid, one kind, `cliff`.
-- Measured with `cliff_summary` on the default planet (2026-12-21): 10,399 pieces of cliff
-  join into 5,558 lines, most of one piece. 638 lines of 4 or more remain: 3,494 points,
-  836 km, none closed, the longest 16 points. The median drop is 157 m, 99 % under 217 m,
-  the most 270 m. Found in 1.0 s.
-- A reach begins at a river's head, at each confluence and where a river leaves a lake, and has a point at each cell's
-  middle. A river's last point is the sea cell it reaches, its bed at 0.
-- Across ground the flood levelled, a river runs straight along the grid's rows, columns and
-  diagonals.
+- Measured on the default planet (2026-12-21): 10,399 pieces of cliff join into 5,558 lines,
+  most of one piece. 638 lines of 4 or more remain: 3,494 points, 836 km, none closed, the
+  longest 16 points. The median drop is 157 m, 99 % under 217 m, the most 270 m.
+
+**The ridges and valley floors** (`ridges.rs`), a valley floor found as a ridge of the ground
+turned upside down:
+
+- The heights are smoothed twice, each cell the mean of the square of cells
+  `RIDGE_HALF_WIDTH_M` (1,000 m, Mason's choice) either side, 4 cells at the default radius.
+  Once lets ripples finer than the square through and they break the crests: the longest
+  ridge ran 127 cells smoothed once, 353 twice (measured, no threshold).
+- A cell is on a crest where, of the two ways across it (its row, its column), the one it
+  stands sharpest over the smoothed ground the half width out either side, it is higher than
+  both cells beside it and at least `MIN_RIDGE_SHARPNESS_M` (20 m, a guess; nothing in the
+  noise breaks there) over the mean of that ground. Not the diagonals: across one a
+  plateau's corners stand over both neighbours.
+- Crest cells touching across a side, or across a corner where neither cell across the sides
+  between them is a crest cell, are walked into lines from their ends; a fork begins a line
+  down each branch, and what is left is rings, closed.
+- A point is a cell's middle. A ridge's top is the smoothed crest and its foot the mean of the
+  smoothed ground the half width either side; a valley floor's the other way up.
+- Lines shorter than the ridge's width (2 × the half width + 1 cells, 9) are dropped.
+- Measured on the default planet (2026-12-21): 5,572 ridges, 110,545 points, 27,498 km, none
+  closed, median 3.9 km, 99 % under 16.7 km, the longest 31.6 km; top over foot median
+  33.9 m, 99 % under 84.7 m. 5,066 valley floors, alike. All three kinds found in 2.1 s.
 
 **The climate**, each step reading only those before it. Distances in the belts and the rain
 are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
@@ -1377,9 +1409,10 @@ by band of height, worked out from `solid_elevation_m` with no file, at a spread
 every face. `--seed <n>` (1), `--radius-m <m>` (333772), `--cells <n>` (16384), `--places <n>`
 along each face side (256), `--across-cells <n>` between a slope's ends (1).
 
-**`cliff_summary`** prints the test planet's cliffs, `test_planet::landforms`, with no file:
-how many lines and points, how many closed, their length and how far they drop. `--seed <n>`
-(1), `--radius-m <m>` (333772), `--cells <n>` (16384).
+**`landform_summary`** prints the test planet's landforms, `test_planet::landforms`, with no
+file, kind by kind: how many lines and points, how many closed, and by share the top over the
+foot, the line length and the points a line. `--seed <n>` (1), `--radius-m <m>` (333772),
+`--cells <n>` (16384).
 
 **`directions_timing`** times a tile's directions, `directions_at` over the tile and
 `direction_at` point by point, and prints each one's median nanoseconds a tile. Run it with

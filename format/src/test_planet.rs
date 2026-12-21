@@ -11,8 +11,10 @@ mod bend;
 mod cell_sides;
 mod cliffs;
 pub mod climate;
+mod landforms;
 mod province;
 mod relief;
+mod ridges;
 mod river_routing;
 mod soil;
 mod strain;
@@ -22,7 +24,7 @@ use std::io::{self, Write};
 
 use glam::DVec3;
 
-pub use self::cliffs::landforms;
+pub use self::landforms::landforms;
 use self::climate::Climate;
 use self::province::PROVINCES;
 use self::relief::Layer;
@@ -197,8 +199,8 @@ fn block_solid_elevations_m(
     })
 }
 
-/// Writes the orbit, the water [`routed_water`] gives and its `drains_to`, the cliffs
-/// [`landforms`] finds, the ground
+/// Writes the orbit, the water [`routed_water`] gives and its `drains_to`, the cliffs, ridges
+/// and valley floors [`landforms`] finds, the ground
 /// [`planet`] holds, the [`Climate`] of the two as a
 /// `temperature` and a `rain`, and the `biome` and `root_depth` that climate grows on each of
 /// the ground's cells. It holds the climate and the blocks being deflated and never the whole

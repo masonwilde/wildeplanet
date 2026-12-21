@@ -1,7 +1,6 @@
 //! The test planet's cliffs: where its ground between two cells beside each other drops more
 //! steeply than a cliff's slope, the side between them is a piece of cliff, and pieces that
-//! meet end to end are one cliff line. The ground is taken on a grid of its own, no finer than
-//! [`CLIFF_CELLS_PER_SIDE`], at the ground's own heights.
+//! meet end to end are one cliff line.
 //!
 //! A cliff's points are the middles of the sides it runs along, its top the higher cell's
 //! height and its foot the lower's. A side is walked with its higher cell on the left
@@ -9,17 +8,11 @@
 
 use std::collections::HashMap;
 
-use glam::DVec3;
-
 use super::cell_sides::{CELL_SIDES, cell_across, cell_sides};
-use super::solid_elevation_m;
-use crate::cube::{CubeGrid, Face};
+use super::landforms::{CLIFF_KIND, face_rows, middle};
+use crate::cube::CubeGrid;
 use crate::deflate::{map_in_parallel, thread_count};
-use crate::landforms::{CLIFF, LandformLine, LandformPoint, Landforms};
-
-/// The widest grid cliffs are looked for on, in cells a face side: cells 256 m wide on a planet
-/// of the default radius (worked out: a face 524,288 m across over 2,048).
-const CLIFF_CELLS_PER_SIDE: u32 = 2_048;
+use crate::landforms::{LandformLine, LandformPoint};
 
 /// The slope between two cells beside each other past which the side between them is a cliff,
 /// in degrees. Measured with `relief_summary --across-cells 8` on the default planet
@@ -31,9 +24,6 @@ const CLIFF_SLOPE_DEG: f64 = 30.0;
 /// A guess.
 const MIN_CLIFF_SIDES: usize = 4;
 
-/// What the test planet's cliffs stand at: the kind they are of, and it alone.
-const CLIFF_KIND: u8 = 0;
-
 /// A side of a cell that is a piece of cliff: the higher cell and the side's place in
 /// [`CELL_SIDES`]. The cell across it is the foot's.
 #[derive(Clone, Copy)]
@@ -42,41 +32,9 @@ struct CliffSide {
     side: usize,
 }
 
-/// The test planet's landforms for a ground on this grid: its cliffs.
-pub fn landforms(seed: u32, radius_m: u32, ground_grid: CubeGrid) -> Landforms {
-    let grid = CubeGrid::new(ground_grid.cells_per_side().min(CLIFF_CELLS_PER_SIDE));
-    let rows = face_rows(grid);
-    let heights_m: Vec<i16> = map_in_parallel(
-        &rows,
-        thread_count(),
-        || (),
-        |_, &(face, row)| {
-            (0..grid.cells_per_side())
-                .map(|column| {
-                    let direction = grid.sample_direction(face, row, column);
-                    solid_elevation_m(direction, seed, ground_grid)
-                })
-                .collect::<Vec<i16>>()
-        },
-    )
-    .concat();
-    Landforms {
-        kinds: vec![CLIFF.to_owned()],
-        lines: cliff_lines(grid, &heights_m, f64::from(radius_m)),
-    }
-}
-
-/// Every row of every face, in grid order.
-fn face_rows(grid: CubeGrid) -> Vec<(Face, u32)> {
-    Face::ALL
-        .into_iter()
-        .flat_map(|face| (0..grid.cells_per_side()).map(move |row| (face, row)))
-        .collect()
-}
-
 /// The cliff lines of ground standing at these heights on a grid, one a cell in grid order, on
 /// a planet of this radius.
-fn cliff_lines(grid: CubeGrid, heights_m: &[i16], radius_m: f64) -> Vec<LandformLine> {
+pub(super) fn cliff_lines(grid: CubeGrid, heights_m: &[i16], radius_m: f64) -> Vec<LandformLine> {
     let least_rise = CLIFF_SLOPE_DEG.to_radians().tan();
     let rows = face_rows(grid);
     let side_count = grid.cells_per_side();
@@ -116,12 +74,6 @@ fn cliff_lines(grid: CubeGrid, heights_m: &[i16], radius_m: f64) -> Vec<Landform
                 .collect(),
         })
         .collect()
-}
-
-/// The direction to a cell's middle.
-fn middle(grid: CubeGrid, cell: usize) -> DVec3 {
-    let (face, row, column) = grid.sample_at(cell);
-    grid.sample_direction(face, row, column)
 }
 
 /// The point a piece of cliff stands for: the middle of its side, between its two cells.
@@ -209,7 +161,10 @@ fn joined_end_to_end(grid: CubeGrid, pieces: &[CliffSide]) -> Vec<(Vec<usize>, b
 
 #[cfg(test)]
 mod tests {
+    use glam::DVec3;
+
     use super::*;
+    use crate::cube::Face;
 
     const CELLS_PER_SIDE: u32 = 16;
     /// Small enough that a cell is about 1 km across, so a drop of a kilometre is a cliff.

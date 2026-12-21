@@ -1,11 +1,13 @@
 //! Where the ground does something its cells' means cannot say: a section of lines over the
-//! sphere, each of a kind the section names. A cliff is the first kind: a drop the cells spread
-//! over their width stands there as a face, and fine detail puts the face on the line.
+//! sphere, each of a kind the section names. A cliff is a drop the cells spread over their
+//! width standing there as a face, and fine detail puts the face on the line. A ridge is a
+//! crest the cells round off, and a valley floor the trough between two slopes.
 //!
 //! A line runs on the curve through its points ([`crate::curve`]), open or closed back onto its
-//! first point. Each point says how high the ground stands at the top of the face and at its
-//! foot, and the foot lies on the line's right seen from outside the planet
-//! ([`Curve::right_at`]), so a line says which way it faces without a flag.
+//! first point. Each point has a top and a foot, the top no lower, and what the two are is the
+//! kind's: for a cliff the face's top and foot, the foot on the line's right seen from outside
+//! the planet ([`Curve::right_at`]); for a ridge the crest and the ground beside it on both
+//! sides; for a valley floor the ground beside it on both sides and the floor.
 //!
 //! The section is read whole ([`PlanetReader::landforms`]) or by place ([`LandformReader`]):
 //! its lines lie in pieces deflated apart, and an index over a grid of tiles of the section's
@@ -33,6 +35,14 @@ pub const SECTION_NAME: &str = "landforms";
 /// The kind of line where the ground drops as a face from its top to its foot.
 pub const CLIFF: &str = "cliff";
 
+/// The kind of line along a crest: its top is the crest, its foot the mean of the ground either
+/// side of it, as far out as the writer takes the ridge to reach.
+pub const RIDGE: &str = "ridge";
+
+/// The kind of line along a trough: its top is the mean of the ground either side of it, as far
+/// out as the writer takes the valley to reach, its foot the floor.
+pub const VALLEY_FLOOR: &str = "valley floor";
+
 /// The bytes a stored line takes before its points: how many points, its kind, and whether it
 /// closes back onto its first point.
 const LINE_BYTES: usize = size_of::<u32>() + 2 * size_of::<u8>();
@@ -45,9 +55,9 @@ const POINT_BYTES: usize = 5 * size_of::<f32>();
 pub struct LandformPoint {
     /// The direction from the planet's centre to the place.
     pub direction: [f32; 3],
-    /// How high the ground stands at the top of the face, in metres over the sea.
+    /// The higher of the point's two heights, in metres over the sea, as its kind says.
     pub top_elevation_m: f32,
-    /// How high it stands at the face's foot, on the line's right. No higher than the top.
+    /// The lower, no higher than the top.
     pub foot_elevation_m: f32,
 }
 
