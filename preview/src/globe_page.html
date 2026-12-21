@@ -84,6 +84,7 @@
   </label>
   <label class="box"><input id="water" type="checkbox" checked> Water</label>
   <label class="box" id="watercourses-label"><input id="watercourses" type="checkbox" checked> Rivers and lakes</label>
+  <label class="box" id="cliffs-label"><input id="cliffs" type="checkbox" checked> Cliffs</label>
   <div id="legend"></div>
   <p id="help">Drag to spin. Scroll to zoom.</p>
   <p id="problem" hidden></p>
@@ -209,12 +210,14 @@ uniform mat4 view_projection;
 
 out float strength;
 out float is_outline;
+out float is_cliff;
 out float ahead_of_horizon;
 
 void main() {
   vec3 place = spin * (normalize(direction) * (1.0 + bed_m * raise_per_m));
-  // A line of a body's outline has a flow under nought, a reach's its own flow.
-  is_outline = float(flow < 0.0);
+  // A line of a body's outline has a flow of -1, a cliff's -2, a reach's its own flow.
+  is_cliff = float(flow < -1.5);
+  is_outline = float(flow < 0.0 && flow >= -1.5);
   strength = sqrt(max(flow, 0.0) / max(greatest_flow, 1e-6));
   ahead_of_horizon = place.z - horizon;
   gl_Position = view_projection * vec4(place, 1.0);
@@ -225,16 +228,19 @@ precision highp float;
 
 in float strength;
 in float is_outline;
+in float is_cliff;
 in float ahead_of_horizon;
 out vec4 colour;
 
 const vec3 STREAM = vec3(0.30, 0.62, 1.00);
 const vec3 GREAT_RIVER = vec3(0.90, 0.97, 1.00);
 const vec3 OUTLINE = vec3(0.20, 0.95, 0.80);
+const vec3 CLIFF = vec3(1.00, 0.45, 0.10);
 
 void main() {
   if (ahead_of_horizon < 0.0) discard;
-  colour = vec4(is_outline > 0.5 ? OUTLINE : mix(STREAM, GREAT_RIVER, strength), 1.0);
+  vec3 water = is_outline > 0.5 ? OUTLINE : mix(STREAM, GREAT_RIVER, strength);
+  colour = vec4(is_cliff > 0.5 ? CLIFF : water, 1.0);
 }`;
 
 const list = JSON.parse(document.getElementById('list').textContent);
@@ -480,11 +486,14 @@ async function main() {
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
   gl.enable(gl.DEPTH_TEST);
 
-  // The rivers: a line for every two ends, each end its direction, its bed's height and its flow.
+  // The rivers, then the cliffs: a line for every two ends, each end its direction, its
+  // height and its flow, a cliff's flow -2.
   const riverEndCount = list.watercourse_line_end_count;
+  const cliffEndCount = list.cliff_line_end_count;
   const riversStart = layersStart + list.layers.length * cellCount;
+  const lineEndCount = riverEndCount + cliffEndCount;
   const riverEnds = new Float32Array(
-    numbers.slice(riversStart, riversStart + riverEndCount * RIVER_END_BYTES).buffer);
+    numbers.slice(riversStart, riversStart + lineEndCount * RIVER_END_BYTES).buffer);
   let greatestFlow = 0;
   for (let end = 0; end < riverEndCount; end++) {
     greatestFlow = Math.max(greatestFlow, riverEnds[end * RIVER_END_NUMBERS + 4]);
@@ -501,7 +510,10 @@ async function main() {
     gl.vertexAttribPointer(place, count, gl.FLOAT, false, RIVER_END_BYTES, offset);
   });
 
-  const view = { yaw: 0, pitch: 0, gap: FIRST_GAP, raise: 1, isWaterShown: true, areRiversShown: true };
+  const view = {
+    yaw: 0, pitch: 0, gap: FIRST_GAP, raise: 1,
+    isWaterShown: true, areRiversShown: true, areCliffsShown: true,
+  };
   let isDrawAsked = false;
 
   function draw() {
@@ -534,7 +546,9 @@ async function main() {
       gl.uniform3fv(uniform('row_axis'), face.row_axis);
       gl.drawElements(gl.TRIANGLES, triangles.length, gl.UNSIGNED_INT, 0);
     });
-    if (view.areRiversShown && riverEndCount > 0) {
+    const areRiversDrawn = view.areRiversShown && riverEndCount > 0;
+    const areCliffsDrawn = view.areCliffsShown && cliffEndCount > 0;
+    if (areRiversDrawn || areCliffsDrawn) {
       // Drawn over the ground, which a bed lies under, and only on the side that faces us.
       gl.useProgram(riversDrawn);
       gl.bindVertexArray(rivers);
@@ -544,7 +558,8 @@ async function main() {
       gl.uniform1f(riverUniform('horizon'), 1 / distance);
       gl.uniformMatrix3fv(riverUniform('spin'), false, spin);
       gl.uniformMatrix4fv(riverUniform('view_projection'), false, viewProjection);
-      gl.drawArrays(gl.LINES, 0, riverEndCount);
+      if (areRiversDrawn) gl.drawArrays(gl.LINES, 0, riverEndCount);
+      if (areCliffsDrawn) gl.drawArrays(gl.LINES, riverEndCount, cliffEndCount);
       gl.enable(gl.DEPTH_TEST);
     }
   }
@@ -597,6 +612,13 @@ async function main() {
     askDraw();
   });
 
+  const cliffsBox = document.getElementById('cliffs');
+  document.getElementById('cliffs-label').hidden = cliffEndCount === 0;
+  cliffsBox.addEventListener('change', () => {
+    view.areCliffsShown = cliffsBox.checked;
+    askDraw();
+  });
+
   const waterBox = document.getElementById('water');
   waterBox.addEventListener('change', () => {
     view.isWaterShown = waterBox.checked;
@@ -643,7 +665,9 @@ async function main() {
   if (asked.has('raise')) raise.value = asked.get('raise');
   if (asked.get('water') === '0') waterBox.checked = false;
   if (asked.get('watercourses') === '0') riversBox.checked = false;
+  if (asked.get('cliffs') === '0') cliffsBox.checked = false;
   view.areRiversShown = riversBox.checked;
+  view.areCliffsShown = cliffsBox.checked;
   view.isWaterShown = waterBox.checked;
   sayRaise();
   show(layers[Number(chooser.value)]);

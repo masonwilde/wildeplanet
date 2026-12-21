@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use wildeplanet_format::field::{Field, FieldReader};
+use wildeplanet_format::landforms::Landforms;
 use wildeplanet_format::planet::{PlanetReader, SectionKind};
 use wildeplanet_format::planet_ground::PlanetGround;
 
@@ -35,9 +36,12 @@ struct Args {
     cells: u32,
 }
 
-/// Every field a planet file holds, each sampled no wider than `cells_per_side`, and its
-/// water, none of them for a file with none.
-fn fields_and_water(path: &PathBuf, cells_per_side: u32) -> io::Result<(Vec<Field>, Water)> {
+/// Every field a planet file holds, each sampled no wider than `cells_per_side`, its water
+/// and its landforms, none of them for a file with none.
+fn fields_water_and_landforms(
+    path: &PathBuf,
+    cells_per_side: u32,
+) -> io::Result<(Vec<Field>, Water, Landforms)> {
     let mut planet = PlanetReader::open(BufReader::new(fs::File::open(path)?))?;
     let names: Vec<String> = planet
         .entries()
@@ -52,7 +56,8 @@ fn fields_and_water(path: &PathBuf, cells_per_side: u32) -> io::Result<(Vec<Fiel
             fields.push(field.read_sampled(cells_per_side)?);
         }
     }
-    Ok((fields, planet.water()?.unwrap_or_default()))
+    let water = planet.water()?.unwrap_or_default();
+    Ok((fields, water, planet.landforms()?.unwrap_or_default()))
 }
 
 fn main() -> io::Result<()> {
@@ -61,8 +66,10 @@ fn main() -> io::Result<()> {
         .out
         .unwrap_or_else(|| args.planet.with_extension("html"));
     let ground = PlanetGround::read_sampled(fs::File::open(&args.planet)?, args.cells)?;
-    let (fields, water) = fields_and_water(&args.planet, args.cells)?;
-    let globe = Globe::new(&ground, &fields, args.cells).with_water(&water);
+    let (fields, water, landforms) = fields_water_and_landforms(&args.planet, args.cells)?;
+    let globe = Globe::new(&ground, &fields, args.cells)
+        .with_water(&water)
+        .with_landforms(&landforms);
     let page = page::page(&ground.header, &globe)?;
     fs::write(&out, &page)?;
     println!(

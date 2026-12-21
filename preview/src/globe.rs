@@ -5,6 +5,7 @@ use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::drains_to;
 use wildeplanet_format::field::Field;
+use wildeplanet_format::landforms::{CLIFF, Landforms};
 use wildeplanet_format::planet_ground::{PlanetGround, SEA_LEVEL_M};
 use wildeplanet_format::water::Water;
 
@@ -30,16 +31,23 @@ pub struct Globe {
     /// two points that follow one another along a reach, then one line for each side of each
     /// body's outline.
     pub watercourse_line_ends: Vec<f32>,
+    /// The planet's cliffs as lines to draw, their ends numbered as the watercourses' are,
+    /// [`LINES_PER_SEGMENT`] lines along the curve between every two points of a line, each end
+    /// at the cliff's top with [`CLIFF_FLOW`] for its flow.
+    pub cliff_line_ends: Vec<f32>,
 }
 
 /// The numbers a line's end takes: its direction, its height in metres and its flow in cubic
-/// metres a second. The height is a reach's bed or a body's water, and the flow of a line of
-/// a body's outline is [`OUTLINE_FLOW`].
+/// metres a second. The height is a reach's bed, a body's water or a cliff's top, and the
+/// flow of a line of a body's outline is [`OUTLINE_FLOW`] and of a cliff [`CLIFF_FLOW`].
 pub const WATERCOURSE_LINE_END_NUMBERS: usize = 5;
 
 /// What the end of a line of a body's outline has for its flow, which no reach has, so the
 /// page tells the two apart.
 pub const OUTLINE_FLOW: f32 = -1.0;
+
+/// What the end of a cliff's line has for its flow, which no reach or outline has.
+pub const CLIFF_FLOW: f32 = -2.0;
 
 /// How many straight lines a reach's curve between two points is drawn as.
 pub const LINES_PER_SEGMENT: u32 = 4;
@@ -77,6 +85,39 @@ impl Globe {
         self
     }
 
+    /// The globe with the planet's cliffs drawn on it, which must be landforms
+    /// `Landforms::validate` takes. Lines of other kinds are left out.
+    pub fn with_landforms(mut self, landforms: &Landforms) -> Globe {
+        let mut ends = Vec::new();
+        let cliff = landforms.kind_number(CLIFF);
+        for line in landforms
+            .lines
+            .iter()
+            .filter(|line| Some(line.kind) == cliff)
+        {
+            let curve = line.curve();
+            for segment in 0..curve.segment_count() {
+                let next = (segment + 1) % line.points.len();
+                let (from_m, to_m) = (
+                    line.points[segment].top_elevation_m,
+                    line.points[next].top_elevation_m,
+                );
+                for drawn in 0..LINES_PER_SEGMENT {
+                    for end in [drawn, drawn + 1] {
+                        let share = end as f32 / LINES_PER_SEGMENT as f32;
+                        let [x, y, z] = curve
+                            .place_at(segment, f64::from(share))
+                            .as_vec3()
+                            .to_array();
+                        ends.extend([x, y, z, from_m + (to_m - from_m) * share, CLIFF_FLOW]);
+                    }
+                }
+            }
+        }
+        self.cliff_line_ends = ends;
+        self
+    }
+
     /// A globe of a planet's ground and fields on a grid of `cells_per_side`, or of the
     /// ground's own width where that is less. A layer nothing in the planet knows is left out,
     /// and so is `drains_to`, whose numbers name reaches and bodies and measure nothing.
@@ -108,6 +149,7 @@ impl Globe {
                 .collect(),
             layers,
             watercourse_line_ends: Vec::new(),
+            cliff_line_ends: Vec::new(),
         }
     }
 }
@@ -424,6 +466,36 @@ mod tests {
         assert_eq!(ends.len(), ends_of_three_sides);
         for end in ends {
             assert_eq!(end[3..], [WATER_ELEVATION_M, OUTLINE_FLOW]);
+        }
+    }
+
+    #[test]
+    fn a_cliff_is_drawn_at_its_top_told_apart_from_water_and_another_kind_is_not_drawn() {
+        use wildeplanet_format::landforms::{LandformLine, LandformPoint};
+        const TOP_M: f32 = 900.0;
+        let ground = earth_planet("cliff", CubeGrid::new(8));
+        let point = |y: f32| LandformPoint {
+            direction: [1.0, y, 0.0],
+            top_elevation_m: TOP_M,
+            foot_elevation_m: 0.0,
+        };
+        let line = |kind: u8| LandformLine {
+            kind,
+            is_closed: false,
+            points: vec![point(0.0), point(0.1)],
+        };
+        let landforms = Landforms {
+            kinds: vec!["terrace edge".to_owned(), CLIFF.to_owned()],
+            lines: vec![line(0), line(1)],
+        };
+        let ends = Globe::new(&ground, &[], 8)
+            .with_landforms(&landforms)
+            .cliff_line_ends;
+        let ends: Vec<&[f32]> = ends.chunks(WATERCOURSE_LINE_END_NUMBERS).collect();
+        let ends_of_one_segment = 2 * LINES_PER_SEGMENT as usize;
+        assert_eq!(ends.len(), ends_of_one_segment);
+        for end in ends {
+            assert_eq!(end[3..], [TOP_M, CLIFF_FLOW]);
         }
     }
 

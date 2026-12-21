@@ -2,8 +2,9 @@
 //!
 //! The page holds a list of what it was given, as JSON, and the numbers themselves, deflated
 //! and written as base64: the solid ground's corner heights and then the surface's, each an
-//! `i16` in little-endian order, a byte a cell saying where water lies, a byte a cell for
-//! every layer in the list's order, and the watercourse lines' ends, each five `f32`.
+//! `i16` in little-endian order, a byte a cell saying where the sea lies, a byte a cell for
+//! every layer in the list's order, and the watercourse lines' ends then the cliffs', each five
+//! `f32`.
 
 use std::io::{self, Write};
 
@@ -62,6 +63,7 @@ fn list(header: &Header, globe: &Globe) -> Value {
         "layers": globe.layers.iter().map(layer_entry).collect::<Vec<_>>(),
         "watercourse_line_end_count":
             globe.watercourse_line_ends.len() / WATERCOURSE_LINE_END_NUMBERS,
+        "cliff_line_end_count": globe.cliff_line_ends.len() / WATERCOURSE_LINE_END_NUMBERS,
     })
 }
 
@@ -81,6 +83,7 @@ fn numbers(globe: &Globe) -> Vec<u8> {
         globe
             .watercourse_line_ends
             .iter()
+            .chain(&globe.cliff_line_ends)
             .flat_map(|number| number.to_le_bytes()),
     );
     numbers

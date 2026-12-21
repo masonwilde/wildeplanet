@@ -30,13 +30,16 @@ of any width is shown. Every block is still inflated once.
   along its curve, `LINES_PER_SEGMENT` (4) straight lines between each two points, at its
   bed's height, drawn over the ground on the side facing the viewer, brighter the more it
   carries: the square root of its flow over the planet's greatest. Every body's outline, a
-  line a side, at its water's height, in green. The ground under a body is drawn dry unless
-  the planet's columns hold its water.
+  line a side, at its water's height, in green. The ground under a body is drawn dry.
+- **Cliffs**: shown only where the planet has `cliff` lines in a `landforms` section. Every
+  cliff along its curve, `LINES_PER_SEGMENT` (4) lines between each two points, at its top's
+  height, in orange, over the ground on the side facing the viewer. Lines of other kinds are
+  not drawn.
 - **Colour by**: `height`, then every layer the planet knows.
 - The legend gives a measure's least and most on this planet and its unit, or the kinds' names.
   A signed measure's ends are the same distance either side of nought.
 - A cell whose value is not known is grey.
-- `page.html#layer=<name>&raise=<n>&water=0&watercourses=0&yaw=<rad>&pitch=<rad>&gap=<radii>`
+- `page.html#layer=<name>&raise=<n>&water=0&watercourses=0&cliffs=0&yaw=<rad>&pitch=<rad>&gap=<radii>`
   opens the page so. `gap` is the viewer's height over the globe in radii.
 
 ### Layers
@@ -67,8 +70,8 @@ most. A layer of kinds names those met, up to 254.
 
 | Element | Holds |
 |---|---|
-| `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `watercourse_line_end_count`, `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
-| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 for sea; a byte a cell for each layer in the list's order; then the water's line ends, two to a line, each five `f32` little-endian: direction, height in metres (a reach's bed, a body's water), flow in m³/s or −1 (`OUTLINE_FLOW`) for a line of a body's outline |
+| `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `watercourse_line_end_count`, `cliff_line_end_count`, `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
+| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 for sea; a byte a cell for each layer in the list's order; then the water's line ends and after them the cliffs', two to a line, each five `f32` little-endian: direction, height in metres (a reach's bed, a body's water, a cliff's top), flow in m³/s, −1 (`OUTLINE_FLOW`) for a line of a body's outline or −2 (`CLIFF_FLOW`) for a cliff |
 
 Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a row.
 
