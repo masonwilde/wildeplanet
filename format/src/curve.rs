@@ -70,6 +70,9 @@ pub struct Curve {
 const MIN_OPEN_POINTS: usize = 2;
 const MIN_CLOSED_POINTS: usize = 3;
 
+/// How far either side of a share the curve is looked at to find which way it runs there.
+const TANGENT_SHARE_STEP: f64 = 1.0e-6;
+
 impl Curve {
     /// The curve through these directions from the planet's centre, in order. Refuses fewer
     /// points than a curve has, a direction of no length, and two points one after the other
@@ -149,6 +152,19 @@ impl Curve {
             share,
         )
     }
+
+    /// The direction square to the curve on its right, seen from outside the sphere, a share
+    /// of the way along a segment: of length one and level with the sphere there.
+    ///
+    /// # Panics
+    ///
+    /// For a segment the curve does not have.
+    pub fn right_at(&self, segment: usize, share: f64) -> DVec3 {
+        let before = (share - TANGENT_SHARE_STEP).max(0.0);
+        let after = (share + TANGENT_SHARE_STEP).min(1.0);
+        let along = self.place_at(segment, after) - self.place_at(segment, before);
+        along.cross(self.place_at(segment, share)).normalize()
+    }
 }
 
 #[cfg(test)]
@@ -179,6 +195,26 @@ mod tests {
             DVec3::new(1.0, 0.3, 0.25),
             DVec3::new(1.0, 0.31, 0.1),
         ]
+    }
+
+    #[test]
+    fn a_curve_running_east_along_the_equator_has_the_south_on_its_right_and_running_west_the_north()
+     {
+        const STEP_RAD: f64 = 0.1;
+        let east: Vec<DVec3> = (0..3)
+            .map(|n| on_equator(f64::from(n) * STEP_RAD))
+            .collect();
+        let west: Vec<DVec3> = east.iter().rev().copied().collect();
+        for (points, right) in [(east, DVec3::NEG_Z), (west, DVec3::Z)] {
+            let curve = Curve::new(&points, false).unwrap();
+            for segment in 0..curve.segment_count() {
+                for share in shares() {
+                    let right_at = curve.right_at(segment, share);
+                    assert!(right_at.distance(right) < 1.0e-6, "{right_at} at {share}");
+                    assert!(right_at.dot(curve.place_at(segment, share)).abs() < 1.0e-6);
+                }
+            }
+        }
     }
 
     #[test]

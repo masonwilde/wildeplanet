@@ -45,7 +45,7 @@ cells.
 | Part | Bytes |
 |---|---|
 | name | text |
-| kind: 1 field, 2 ground, 3 orbit, 4 water, any other number a `SectionKind::Other` | `u8` |
+| kind: 1 field, 2 ground, 3 orbit, 4 water, 5 landforms, any other number a `SectionKind::Other` | `u8` |
 | where the section starts in the file | `u64` |
 | its length in the file | `u64` |
 | its length inflated | `u64` |
@@ -555,6 +555,72 @@ runs from its point `n` to the next.
   ends where the next begins or in a body's water, no rings, no crossing outlines, the reach
   followed) is checked when the whole is read.
 
+## Landforms
+
+One section named `landforms` (`landforms::SECTION_NAME`), kind 5: lines where the ground does
+something its cells' means cannot say, each of a kind the section names. Optional.
+
+- **Kinds** are names the section lists, a line naming one by its place. A new kind is a new
+  name and no new version. The first is `cliff` (`CLIFF`): the drop from the top to the foot
+  stands there as a face, where the cells spread it over their width.
+- **A line** is two or more points, three or more closed, on the curve through them (Curves,
+  above), closed lines running on from the last point back to the first.
+- **A point** is a direction, the ground's height at the top of the face and at its foot.
+  Heights run straight between points.
+- **The foot is on the right** walking along the line, seen from outside the planet
+  (`Curve::right_at`).
+- **Left to the writer**: whether the heights agree with the ground's cells, whether lines
+  cross, how close points are.
+
+**The description**:
+
+| Part | Bytes |
+|---|---|
+| lines | `u32` |
+| points of every line | `u32` |
+| the index's tiles a face side, 1 to 1,024 | `u32` |
+| pieces of lines, `P`, 0 only where there are no lines | `u32` |
+| kinds: a count, then each name | `u8`, then texts |
+| the number of the first line of each piece, the first 0, rising | `P` × `u32` |
+| for each piece, the index last: deflated length, inflated length | (`P` + 1) × 2 × `u32` |
+
+A piece of lines, inflated, for each line:
+
+| Part | Bytes |
+|---|---|
+| its points | `u32` |
+| its kind | `u8` |
+| 1 where it is closed, 0 where open | `u8` |
+| then for each point: direction from the planet's middle | 3 × `f32` |
+| the top's elevation, metres from sea level | `f32` |
+| the foot's elevation, metres from sea level | `f32` |
+
+The index piece, inflated, on a `CubeGrid` of the side the description says, as the water's
+reaches' half of its index: for each tile where its lines begin, then where the last tile's
+end, `(tiles + 1)` × `u32`, then the line numbers, each tile's rising. A tile lists every line
+whose curve crosses it, found as a reach's are. A writer begins a new piece once the last holds
+64 KiB.
+
+**Refused, by the writer and on reading:**
+
+| Refused | Error text |
+|---|---|
+| more than 255 kinds | `more landform kinds than a byte numbers` |
+| a kind's name empty or named twice | `a landform kind that is empty or named twice` |
+| a line naming a kind past the list | `a landform of a kind there is not` |
+| a direction or height that is not a number, or a closed flag other than 0 or 1 | `a landform point that could not be` |
+| a top under its foot | `a landform whose top lies under its foot` |
+| fewer than two points, three closed | `a curve through too few points` |
+| a direction of no length | `a curve's point with no direction` |
+| one place twice running, a closed line's last and first among them | `a curve through one place twice running` |
+| more lines or points than a `u32` counts | `more landform lines than a file counts`, `more landform points than a file counts` |
+| points in the description that are not the lines' | `landforms that are not what their description counts` |
+| a section named `landforms` of another kind | `a section named landforms that is no landforms` |
+| a line saying more points than its piece has bytes for | `a landform line of more points than its piece holds` |
+| `LandformReader` asked for a number past the last | `a landform line there is not` |
+
+The index and the pieces are refused as the water's are, with the same texts.
+
 ## The fields this crate names
 
 No field is required. Each of these has a module giving its name, its description on a grid and
@@ -709,6 +775,7 @@ re-exported at the crate root.
 | `field` | the field section |
 | `orbit` | the orbit section and `Orbit` |
 | `water` | the water section, `Water`, `WaterBody`, `ReachCurves` and `WaterReader` |
+| `landforms` | the landforms section, `Landforms`, `LandformLine` and `LandformReader` |
 | `drains_to` | the `drains_to` field and `DrainsTo` |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
@@ -744,6 +811,7 @@ re-exported at the crate root.
 | `Curve::new(&[DVec3], is_closed)` | a curve through directions, made unit length |
 | `.points()`, `.is_closed()`, `.segment_count()` | its points; whether it closes; its stretches between points, one more closed than open |
 | `.place_at(segment, share)` | a place on a segment. Panics for a segment past the curve |
+| `.right_at(segment, share)` | the unit direction square to the curve on its right seen from outside, level with the sphere. Worked from the curve 1e-6 of a segment either side (`TANGENT_SHARE_STEP`). Panics for a segment past the curve |
 
 ### `blocks`
 
@@ -981,6 +1049,24 @@ where each block lies. Every read is through `&self`.
 | `.reaches_near(face, row, column)` | the numbers of the reaches in or beside a tile of the index, rising. Panics for a tile off its face |
 | `.reaches(&[u32])` | those `Reach`es in the order asked, inflating each piece once |
 | `.curves(&[u32])` | their `ReachCurve`s, equal to `Water::curves()`'s, reading also the reach each flows into and the one it follows |
+
+### `landforms`
+
+| Item | Does |
+|---|---|
+| `SECTION_NAME`, `CLIFF` | `landforms`; `cliff` |
+| `LandformPoint { direction, top_elevation_m, foot_elevation_m }`, `.place()` | a point of a line; its unit direction |
+| `LandformLine { kind, is_closed, points }` | a line of one kind, by its place in the kinds |
+| `.curve()` | the `Curve` it runs on. Panics for a line `validate` refuses |
+| `Landforms { kinds, lines }` | the kinds' names and every line |
+| `.kind_number(name)` | a kind's place in `kinds`, `None` for one not named |
+| `.validate()` | refuses what the file refuses |
+| `PlanetWriter::write_landforms(&Landforms, index_grid)` | writes the section with its index on that `CubeGrid` |
+| `PlanetReader::landforms()` | the file's landforms whole, `None` where it has none |
+| `LandformReader::open(impl ReadAt)` | reads the index and no line, `None` where the file has no landforms section. Holds 4 bytes a tile and 4 a listing |
+| `.line_count()`, `.kinds()`, `.index_grid()` | how many lines; the kinds' names; the index's `CubeGrid` |
+| `.lines_near(face, row, column)` | the numbers of the lines in or beside a tile of the index, rising. Panics for a tile off its face |
+| `.lines(&[u32])` | those lines in the order asked, inflating each piece once |
 
 ### `climate`
 

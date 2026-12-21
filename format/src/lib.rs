@@ -14,6 +14,7 @@ mod deflate;
 pub mod drains_to;
 pub mod field;
 pub mod ground;
+pub mod landforms;
 pub mod material;
 mod noise;
 pub mod orbit;
