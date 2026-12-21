@@ -1145,7 +1145,8 @@ climate the orbit and the ground give and the biome and root depth that climate 
 | `is_under_sea(solid_elevation_m: i16)` | whether the test planet marks a cell sea: every cell whose ground is under 0, joined to the rest or not |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
 | `routed_water(seed, radius_m, &Climate, ground_grid)` | a `RoutedWater { water, drains_to }`: the planet's `Water` and the `drains_to` field of it, below |
-| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
+| `landforms(seed, radius_m, ground_grid)` | the planet's `Landforms`: its cliffs, below |
+| `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, the landforms, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
 | `climate::Climate::new(seed, &Orbit, ground_grid)` | the climate, on a grid of 128 cells a face or the ground's if narrower |
 | `.grid()`, `.temperature_field()`, `.rain_field()` | the climate grid and the two fields on it |
 | `.years(direction, elevation_m)` | the `koppen::Year` on ground that high and the one at sea level under it |
@@ -1209,6 +1210,25 @@ ground's if narrower, so a wider ground has the same rivers and lakes.
   sets how many rivers there are.
 - A bed starts at the cell's solid elevation and is cut down to the lowest bed upstream of it,
   so a river leaving a hollow runs through its rim in a gorge.
+
+**The cliffs** (`landforms(seed, radius_m, ground_grid)`), found on a grid of
+`CLIFF_CELLS_PER_SIDE` (2,048) cells a face or the ground's if narrower, at the ground grid's
+own heights (`solid_elevation_m` on the ground's grid at the cliff grid's cell middles):
+
+- A cell's side is a piece of cliff where the ground drops across it more steeply than
+  `CLIFF_SLOPE_DEG` (30°) between the two cells' middles. Measured with `relief_summary
+  --across-cells 8` (256 m) on the default planet: 1 % of ground over 2,000 m is steeper
+  than 28 to 31°.
+- A point is the middle of its side, its top the higher cell's height, its foot the lower's.
+  A side is walked with its higher cell on the left, so the foot is on the right.
+- Pieces join where one begins at the corner the last ends at, or failing that at another
+  corner of a cell meeting there: a cliff slantwise to the grid steps across it.
+- Lines of fewer than `MIN_CLIFF_SIDES` (4, a guess) are dropped.
+- Written with the water's index grid, one kind, `cliff`.
+- Measured with `cliff_summary` on the default planet (2026-12-21): 10,399 pieces of cliff
+  join into 5,558 lines, most of one piece. 638 lines of 4 or more remain: 3,494 points,
+  836 km, none closed, the longest 16 points. The median drop is 157 m, 99 % under 217 m,
+  the most 270 m. Found in 1.0 s.
 - A reach begins at a river's head, at each confluence and where a river leaves a lake, and has a point at each cell's
   middle. A river's last point is the sea cell it reaches, its bed at 0.
 - Across ground the flood levelled, a river runs straight along the grid's rows, columns and
@@ -1352,10 +1372,14 @@ and the ground's bytes by surface and band.
 | `--day-hours <hours>` | 24 |
 | `--year-days <days of 24 hours>` | 365.25 |
 
-**`relief_summary`** prints the test planet's heights and the slope between neighbouring cells
+**`relief_summary`** prints the test planet's heights and the slope between cells a few apart
 by band of height, worked out from `solid_elevation_m` with no file, at a spread of places on
 every face. `--seed <n>` (1), `--radius-m <m>` (333772), `--cells <n>` (16384), `--places <n>`
-along each face side (256).
+along each face side (256), `--across-cells <n>` between a slope's ends (1).
+
+**`cliff_summary`** prints the test planet's cliffs, `test_planet::landforms`, with no file:
+how many lines and points, how many closed, their length and how far they drop. `--seed <n>`
+(1), `--radius-m <m>` (333772), `--cells <n>` (16384).
 
 **`directions_timing`** times a tile's directions, `directions_at` over the tile and
 `direction_at` point by point, and prints each one's median nanoseconds a tile. Run it with

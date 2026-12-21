@@ -23,6 +23,7 @@ use std::io;
 
 use glam::DVec3;
 
+use super::cell_sides::{CELL_SIDES, cell_sides};
 use super::climate::Climate;
 use super::solid_elevation_m;
 use crate::cube::{CubeGrid, Face};
@@ -135,45 +136,6 @@ fn drainage(grid: CubeGrid, places: &[(Face, u32, u32)], heights_m: &[i16]) -> D
         level_m,
         land_from_the_sea_up,
     }
-}
-
-/// One side of a cell.
-struct CellSide {
-    /// The side's two ends, each said by the cells that meet there, which every cell at the
-    /// corner says alike.
-    ends: [Vec<usize>; 2],
-    /// The cell across the side.
-    neighbour: usize,
-}
-
-impl CellSide {
-    fn is_side_between(&self, ends: &[Vec<usize>; 2]) -> bool {
-        self.ends.iter().all(|end| ends.contains(end))
-    }
-}
-
-/// A cell's four sides. Each is the two corners it runs between, as steps down the rows and
-/// along the columns from the cell's least corner, and the step to the cell across it.
-const CELL_SIDES: [([(u32, u32); 2], (i64, i64)); 4] = [
-    ([(0, 0), (0, 1)], (-1, 0)),
-    ([(0, 1), (1, 1)], (0, 1)),
-    ([(1, 1), (1, 0)], (1, 0)),
-    ([(1, 0), (0, 0)], (0, -1)),
-];
-
-fn cell_sides(grid: CubeGrid, (face, row, column): (Face, u32, u32)) -> [CellSide; 4] {
-    CELL_SIDES.map(|(corners, (row_step, column_step))| {
-        let corners = corners.map(|(down, along)| (row + down, column + along));
-        let (neighbour_face, neighbour_row, neighbour_column) = grid.wrapped_sample(
-            face,
-            i64::from(row) + row_step,
-            i64::from(column) + column_step,
-        );
-        CellSide {
-            ends: corners.map(|(row, column)| grid.samples_meeting_at_corner(face, row, column)),
-            neighbour: grid.sample_index(neighbour_face, neighbour_row, neighbour_column),
-        }
-    })
 }
 
 /// The closed lines that bound some cells joined by their sides, each as the sides it runs

@@ -1,5 +1,5 @@
 //! Prints how steep the test planet's ground is, by how high it stands, to read by eye: the
-//! slope between neighbouring cells at a spread of places over every face, worked out from the
+//! slope between cells a few apart at a spread of places over every face, worked out from the
 //! test planet's own heights and no file.
 
 use clap::Parser;
@@ -22,13 +22,16 @@ struct Args {
     /// Places looked at along each face side.
     #[arg(long, default_value_t = 256)]
     places: u32,
+    /// How many cells apart the two ends of a slope are.
+    #[arg(long, default_value_t = 1)]
+    across_cells: u32,
 }
 
 /// The bands of height the slopes are told by, each from its height in metres to the next's.
 const BANDS_FROM_M: [i16; 6] = [i16::MIN, 0, 1_000, 2_000, 3_000, 4_000];
 
 /// The shares of a band's slopes printed, as the slope that share of the band is gentler than.
-const SHARES: [f64; 3] = [0.5, 0.9, 0.99];
+const SHARES: [f64; 4] = [0.5, 0.9, 0.99, 0.999];
 
 fn band_name(band: usize) -> String {
     match (band, BANDS_FROM_M.get(band + 1)) {
@@ -44,7 +47,9 @@ fn main() {
         radius_m,
         cells,
         places,
+        across_cells,
     } = Args::parse();
+    let across = across_cells.clamp(1, cells - 1);
     let grid = CubeGrid::new(cells);
     let height_m =
         |direction: DVec3| f64::from(test_planet::solid_elevation_m(direction, seed, grid));
@@ -52,11 +57,11 @@ fn main() {
     let mut slopes_deg: Vec<Vec<f64>> = vec![Vec::new(); BANDS_FROM_M.len()];
     let (mut lowest_m, mut highest_m) = (f64::INFINITY, f64::NEG_INFINITY);
     for face in Face::ALL {
-        for row in (0..cells - 1).step_by(step as usize) {
-            for column in (0..cells - 1).step_by(step as usize) {
+        for row in (0..cells - across).step_by(step as usize) {
+            for column in (0..cells - across).step_by(step as usize) {
                 let here = grid.sample_direction(face, row, column);
-                let down = grid.sample_direction(face, row + 1, column);
-                let along = grid.sample_direction(face, row, column + 1);
+                let down = grid.sample_direction(face, row + across, column);
+                let along = grid.sample_direction(face, row, column + across);
                 let here_m = height_m(here);
                 let rise_down =
                     (height_m(down) - here_m) / (here.angle_between(down) * f64::from(radius_m));
@@ -77,7 +82,7 @@ fn main() {
         "{count} places on {cells} cells a face at radius {radius_m} m, heights {lowest_m} to {highest_m} m"
     );
     println!(
-        "slope between neighbouring cells, degrees, as the slope a share of the band is gentler than"
+        "slope between cells {across} apart, degrees, as the slope a share of the band is gentler than"
     );
     for (band, slopes) in slopes_deg.iter_mut().enumerate() {
         if slopes.is_empty() {
@@ -88,7 +93,7 @@ fn main() {
             .iter()
             .map(|share| {
                 let place = ((slopes.len() - 1) as f64 * share).round() as usize;
-                format!("{:.0} %: {:.1}", share * 100.0, slopes[place])
+                format!("{} %: {:.1}", share * 100.0, slopes[place])
             })
             .collect();
         println!(

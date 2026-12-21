@@ -8,6 +8,8 @@
 //! together with the ground without anything having been run forward in time.
 
 mod bend;
+mod cell_sides;
+mod cliffs;
 pub mod climate;
 mod province;
 mod relief;
@@ -20,6 +22,7 @@ use std::io::{self, Write};
 
 use glam::DVec3;
 
+pub use self::cliffs::landforms;
 use self::climate::Climate;
 use self::province::PROVINCES;
 use self::relief::Layer;
@@ -194,7 +197,8 @@ fn block_solid_elevations_m(
     })
 }
 
-/// Writes the orbit, the water [`routed_water`] gives and its `drains_to`, the ground
+/// Writes the orbit, the water [`routed_water`] gives and its `drains_to`, the cliffs
+/// [`landforms`] finds, the ground
 /// [`planet`] holds, the [`Climate`] of the two as a
 /// `temperature` and a `rain`, and the `biome` and `root_depth` that climate grows on each of
 /// the ground's cells. It holds the climate and the blocks being deflated and never the whole
@@ -218,9 +222,10 @@ pub fn write(
     let block_layout = layout.blocks;
     let mut writer = PlanetWriter::begin(to, &header)?;
     writer.write_orbit(orbit)?;
-    let index_cells_per_side = DEFAULT_INDEX_CELLS_PER_SIDE.min(grid.cells_per_side());
+    let index_grid = CubeGrid::new(DEFAULT_INDEX_CELLS_PER_SIDE.min(grid.cells_per_side()));
     let RoutedWater { water, drains_to } = routed_water(seed, radius_m, &climate, grid)?;
-    writer.write_water(&water, CubeGrid::new(index_cells_per_side))?;
+    writer.write_water(&water, index_grid)?;
+    writer.write_landforms(&landforms(seed, radius_m, grid), index_grid)?;
     writer.write_field(&drains_to)?;
     let mut ground = writer.begin_ground(layout)?;
     ground.write_every_block(|id: BlockId, block: &mut Block| {
