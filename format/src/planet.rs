@@ -87,8 +87,11 @@ pub enum SectionKind {
     Orbit,
     /// Where the planet's water runs and stands, as lines over the sphere.
     Water,
-    /// Lines over the sphere where the ground does what its cells cannot say: a cliff.
+    /// Lines over the sphere where the ground does what its cells cannot say: a cliff, a
+    /// ridge, a valley floor.
     Landforms,
+    /// Places on the sphere the ground's cells round off: a summit, a pass.
+    PointLandforms,
     /// A kind added since this reader was written, by its number.
     Other(u8),
 }
@@ -99,6 +102,7 @@ impl SectionKind {
     const ORBIT_CODE: u8 = 3;
     const WATER_CODE: u8 = 4;
     const LANDFORMS_CODE: u8 = 5;
+    const POINT_LANDFORMS_CODE: u8 = 6;
 
     fn code(self) -> u8 {
         match self {
@@ -107,6 +111,7 @@ impl SectionKind {
             SectionKind::Orbit => Self::ORBIT_CODE,
             SectionKind::Water => Self::WATER_CODE,
             SectionKind::Landforms => Self::LANDFORMS_CODE,
+            SectionKind::PointLandforms => Self::POINT_LANDFORMS_CODE,
             SectionKind::Other(code) => code,
         }
     }
@@ -118,6 +123,7 @@ impl SectionKind {
             Self::ORBIT_CODE => SectionKind::Orbit,
             Self::WATER_CODE => SectionKind::Water,
             Self::LANDFORMS_CODE => SectionKind::Landforms,
+            Self::POINT_LANDFORMS_CODE => SectionKind::PointLandforms,
             other => SectionKind::Other(other),
         }
     }
@@ -579,6 +585,9 @@ pub(crate) mod tests {
             SectionKind::Field,
             SectionKind::Ground,
             SectionKind::Orbit,
+            SectionKind::Water,
+            SectionKind::Landforms,
+            SectionKind::PointLandforms,
             UNKNOWN_KIND,
         ] {
             assert_eq!(SectionKind::from_code(kind.code()), kind);

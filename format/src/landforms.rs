@@ -177,23 +177,14 @@ pub struct Landforms {
 impl Landforms {
     /// Where a kind of this name stands in [`Self::kinds`], none for a kind not named.
     pub fn kind_number(&self, name: &str) -> Option<u8> {
-        self.kinds
-            .iter()
-            .position(|kind| kind == name)
-            .map(|place| place as u8)
+        kind_number(&self.kinds, name)
     }
 
     /// Refuses more kinds than a byte numbers, a kind's name empty or listed twice, and any
     /// line [`LandformLine`] refuses alone: a kind not named, a number that is none, a top
     /// under its foot, fewer points than its curve has or a point twice running.
     pub fn validate(&self) -> io::Result<()> {
-        if self.kinds.len() > usize::from(u8::MAX) {
-            return Err(malformed("more landform kinds than a byte numbers"));
-        }
-        let distinct: HashSet<&str> = self.kinds.iter().map(String::as_str).collect();
-        if distinct.len() != self.kinds.len() || distinct.contains("") {
-            return Err(malformed("a landform kind that is empty or named twice"));
-        }
+        validate_kinds(&self.kinds)?;
         self.lines
             .iter()
             .try_for_each(|line| line.validate_alone(self.kinds.len()))
@@ -202,6 +193,27 @@ impl Landforms {
     fn point_count(&self) -> usize {
         self.lines.iter().map(|line| line.points.len()).sum()
     }
+}
+
+/// Where a kind of this name stands in a list of landform kinds, none for a kind not named.
+pub(crate) fn kind_number(kinds: &[String], name: &str) -> Option<u8> {
+    kinds
+        .iter()
+        .position(|kind| kind == name)
+        .map(|place| place as u8)
+}
+
+/// Refuses a list of landform kinds longer than a byte numbers, or with a name empty or listed
+/// twice.
+pub(crate) fn validate_kinds(kinds: &[String]) -> io::Result<()> {
+    if kinds.len() > usize::from(u8::MAX) {
+        return Err(malformed("more landform kinds than a byte numbers"));
+    }
+    let distinct: HashSet<&str> = kinds.iter().map(String::as_str).collect();
+    if distinct.len() != kinds.len() || distinct.contains("") {
+        return Err(malformed("a landform kind that is empty or named twice"));
+    }
+    Ok(())
 }
 
 /// The lines that run in or beside each tile of a grid. A line is listed in every tile its

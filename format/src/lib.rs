@@ -21,6 +21,7 @@ pub mod orbit;
 mod pieces;
 pub mod planet;
 pub mod planet_ground;
+pub mod point_landforms;
 pub mod read_at;
 pub mod root_depth;
 pub mod test_planet;

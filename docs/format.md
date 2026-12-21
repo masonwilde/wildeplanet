@@ -45,7 +45,7 @@ cells.
 | Part | Bytes |
 |---|---|
 | name | text |
-| kind: 1 field, 2 ground, 3 orbit, 4 water, 5 landforms, any other number a `SectionKind::Other` | `u8` |
+| kind: 1 field, 2 ground, 3 orbit, 4 water, 5 landforms, 6 point landforms, any other number a `SectionKind::Other` | `u8` |
 | where the section starts in the file | `u64` |
 | its length in the file | `u64` |
 | its length inflated | `u64` |
@@ -632,6 +632,61 @@ whose curve crosses it, found as a reach's are. A writer begins a new piece once
 
 The index and the pieces are refused as the water's are, with the same texts.
 
+## Point landforms
+
+One section named `point landforms` (`point_landforms::SECTION_NAME`), kind 6: places where the
+ground does something its cells round off, each of a kind the section names. Optional. Apart
+from `landforms` so a reader that knows only the lines passes over it as `SectionKind::Other`.
+
+- **Kinds** are names the section lists, a point naming one by its place, as for lines:
+
+  | Kind | Constant | Marks |
+  |---|---|---|
+  | `summit` | `SUMMIT` | a ridge's high point |
+  | `pass` | `PASS` | where a ridge dips lowest between two summits |
+
+- **A point** is a kind, a direction and the elevation the place stands at.
+- **Left to the writer**: whether the elevation agrees with the ground's cells, how close
+  points are.
+
+**The description**:
+
+| Part | Bytes |
+|---|---|
+| points | `u32` |
+| the index's tiles a face side, 1 to 1,024 | `u32` |
+| pieces of points, `P`, 0 only where there are no points | `u32` |
+| kinds: a count, then each name | `u8`, then texts |
+| the number of the first point of each piece, the first 0, rising | `P` × `u32` |
+| for each piece, the index last: deflated length, inflated length | (`P` + 1) × 2 × `u32` |
+
+A piece of points, inflated, for each point:
+
+| Part | Bytes |
+|---|---|
+| its kind | `u8` |
+| direction from the planet's middle | 3 × `f32` |
+| elevation, metres from sea level | `f32` |
+
+The index piece, inflated, is laid out as the landforms' index, but a tile lists only the
+points that lie in it (`CubeGrid::sample_containing`), each point in one tile. A reader after
+the points near a place reads the tiles round it as well. A writer begins a new piece once the
+last holds 64 KiB.
+
+**Refused, by the writer and on reading:**
+
+| Refused | Error text |
+|---|---|
+| more than 255 kinds | `more landform kinds than a byte numbers` |
+| a kind's name empty or named twice | `a landform kind that is empty or named twice` |
+| a point naming a kind past the list | `a point landform of a kind there is not` |
+| a direction or elevation that is not a number, or a direction of no length | `a point landform that could not be` |
+| more points than a `u32` counts | `more point landforms than a file counts` |
+| a section named `point landforms` of another kind | `a section named point landforms that is no point landforms` |
+| `PointLandformReader` asked for a number past the last | `a point landform there is not` |
+
+The index and the pieces are refused as the water's are, with the same texts.
+
 ## The fields this crate names
 
 No field is required. Each of these has a module giving its name, its description on a grid and
@@ -787,6 +842,7 @@ re-exported at the crate root.
 | `orbit` | the orbit section and `Orbit` |
 | `water` | the water section, `Water`, `WaterBody`, `ReachCurves` and `WaterReader` |
 | `landforms` | the landforms section, `Landforms`, `LandformLine` and `LandformReader` |
+| `point_landforms` | the point landforms section, `PointLandforms`, `PointLandform` and `PointLandformReader` |
 | `drains_to` | the `drains_to` field and `DrainsTo` |
 | `climate` | the `temperature` and `rain` fields, and `climate::koppen` |
 | `biome` | the `biome` field and `Biome` |
@@ -845,7 +901,7 @@ re-exported at the crate root.
 | `MAGIC`, `VERSION` | the file's first 8 bytes; 3 |
 | `read_version(impl Read)` | the version a file says |
 | `Header { name, seed, radius_m }` | what precedes the sections |
-| `SectionKind::{Field, Ground, Orbit, Water, Other(u8)}` | a section's kind |
+| `SectionKind::{Field, Ground, Orbit, Water, Landforms, PointLandforms, Other(u8)}` | a section's kind |
 | `DirectoryEntry { name, kind, inflated_len, deflated_len }` | a section as listed |
 | `PlanetWriter::begin(to, &Header)` | starts a file |
 | `.write_field(&Field)` | writes a field held whole |
@@ -1079,6 +1135,22 @@ where each block lies. Every read is through `&self`.
 | `.line_count()`, `.kinds()`, `.index_grid()` | how many lines; the kinds' names; the index's `CubeGrid` |
 | `.lines_near(face, row, column)` | the numbers of the lines in or beside a tile of the index, rising. Panics for a tile off its face |
 | `.lines(&[u32])` | those lines in the order asked, inflating each piece once |
+
+### `point_landforms`
+
+| Item | Does |
+|---|---|
+| `SECTION_NAME`, `SUMMIT`, `PASS` | `point landforms`; `summit`, `pass` |
+| `PointLandform { kind, direction, elevation_m }`, `.place()` | a point of one kind, by its place in the kinds; its unit direction |
+| `PointLandforms { kinds, points }` | the kinds' names and every point |
+| `.kind_number(name)` | a kind's place in `kinds`, `None` for one not named |
+| `.validate()` | refuses what the file refuses |
+| `PlanetWriter::write_point_landforms(&PointLandforms, index_grid)` | writes the section with its index on that `CubeGrid` |
+| `PlanetReader::point_landforms()` | the file's point landforms whole, `None` where it has none |
+| `PointLandformReader::open(impl ReadAt)` | reads the index and no point, `None` where the file has no point landforms section. Holds 4 bytes a tile and 4 a point |
+| `.point_count()`, `.kinds()`, `.index_grid()` | how many points; the kinds' names; the index's `CubeGrid` |
+| `.points_in(face, row, column)` | the numbers of the points in a tile of the index, rising. Panics for a tile off its face |
+| `.points(&[u32])` | those points in the order asked, inflating each piece once |
 
 ### `climate`
 
