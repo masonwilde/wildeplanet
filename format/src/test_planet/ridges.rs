@@ -14,7 +14,7 @@
 //! their middles, their heights the smoothed ground's, and a line shorter than the ridge is
 //! wide is a hill and dropped. A valley floor is a ridge of the ground turned upside down.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f64::consts::FRAC_PI_2;
 
 use super::landforms::{RIDGE_KIND, VALLEY_FLOOR_KIND, face_rows, middle};
@@ -192,14 +192,15 @@ fn crest_cell(
 
 /// Which crest cells touch, by their places in the list: across a side, or across a corner
 /// where neither cell across the sides between them is a crest cell too, so three cells in an
-/// L are a line and not a ring.
+/// L are a line and not a ring. Each cell's list rises, so the lines are walked the same way
+/// every run.
 fn touching(grid: CubeGrid, crests: &[CrestCell]) -> Vec<Vec<usize>> {
     let crest_at: HashMap<usize, usize> = crests
         .iter()
         .enumerate()
         .map(|(crest, at)| (at.cell, crest))
         .collect();
-    let mut pairs: HashSet<(usize, usize)> = HashSet::new();
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
     for (crest, at) in crests.iter().enumerate() {
         let place = grid.sample_at(at.cell);
         let crest_stepped = |step| crest_at.get(&cell_stepped(grid, place, step)).copied();
@@ -297,6 +298,7 @@ impl WalkedSteps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_planet::solid_elevation_m;
 
     const CELLS_PER_SIDE: u32 = 16;
     /// A planet whose cells are as wide as a ridge's half width, so the ground is smoothed over
@@ -401,6 +403,22 @@ mod tests {
         let grid = CubeGrid::new(CELLS_PER_SIDE);
         let heights_m = tent_heights(grid, GENTLE_RISE_M);
         assert!(ridge_lines(grid, &heights_m, RADIUS_M).is_empty());
+    }
+
+    #[test]
+    fn the_same_ground_gives_the_same_ridges_every_time() {
+        const NOISE_CELLS_PER_SIDE: u32 = 128;
+        const NOISE_RADIUS_M: f64 = 333_772.0;
+        let grid = CubeGrid::new(NOISE_CELLS_PER_SIDE);
+        let heights_m: Vec<i16> = (0..grid.sample_count())
+            .map(|cell| {
+                let (face, row, column) = grid.sample_at(cell);
+                solid_elevation_m(grid.sample_direction(face, row, column), 1, grid)
+            })
+            .collect();
+        let ridges = ridge_lines(grid, &heights_m, NOISE_RADIUS_M);
+        assert!(ridges.len() > 1);
+        assert_eq!(ridge_lines(grid, &heights_m, NOISE_RADIUS_M), ridges);
     }
 
     #[test]
