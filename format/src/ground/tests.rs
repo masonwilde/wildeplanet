@@ -40,9 +40,9 @@ fn sandstone(thickness_m: Option<f32>) -> Stratum {
     }
 }
 
-/// From nought to 150 m, both thinner and thicker than the first band in every block.
+/// From 10 m to 160 m, both thinner and thicker than the first band in every block.
 fn sandstone_thickness_m(sample: usize) -> f32 {
-    (sample % 16) as f32 * 10.0
+    (sample % 16 + 1) as f32 * 10.0
 }
 
 /// Whether a cell is sea: some are, whatever their height.

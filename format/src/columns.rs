@@ -445,7 +445,7 @@ impl Columns {
     }
 
     /// Adds the next column, its strata from the top down, refusing more strata than a column
-    /// holds, a material or form the names do not list, a thickness under nought, and air
+    /// holds, a material or form the names do not list, a thickness of nought or under, and air
     /// that is the column's first or last stratum or is of no known thickness.
     pub fn push(&mut self, state: ColumnState, strata: &[Stratum]) -> io::Result<()> {
         if strata.len() > MAX_STRATA {
@@ -464,13 +464,13 @@ impl Columns {
         {
             return Err(malformed("air of no known thickness"));
         }
-        let is_negative =
-            |thickness_m: Option<f32>| thickness_m.is_some_and(|thickness_m| thickness_m < 0.0);
+        let is_nought_or_under =
+            |thickness_m: Option<f32>| thickness_m.is_some_and(|thickness_m| thickness_m <= 0.0);
         if strata
             .iter()
-            .any(|stratum| is_negative(stratum.thickness_m))
+            .any(|stratum| is_nought_or_under(stratum.thickness_m))
         {
-            return Err(malformed("a stratum of thickness under nought"));
+            return Err(malformed("a stratum of thickness nought or under"));
         }
         let strata_before = self.materials.len();
         let numbered = strata.iter().try_for_each(|stratum| {
@@ -1049,7 +1049,7 @@ pub(crate) mod tests {
         let mut columns = Columns::new(names(), recorded_traits());
         let most: Vec<Stratum> = (0..MAX_STRATA)
             .map(|index| Stratum {
-                thickness_m: Some(index as f32),
+                thickness_m: Some((index + 1) as f32),
                 ..folded_limestone()
             })
             .collect();
@@ -1283,21 +1283,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stratum_of_thickness_under_nought_is_refused() {
+    fn a_stratum_of_thickness_nought_or_under_is_refused() {
         let mut columns = Columns::new(names(), RecordedTraits::default());
-        let inverted = Stratum {
-            thickness_m: Some(-1.0),
+        for thickness_m in [-1.0, 0.0, -0.0] {
+            let of_no_thickness = Stratum {
+                thickness_m: Some(thickness_m),
+                ..basement()
+            };
+            assert_refused(columns.push(ColumnState::default(), &[soil(), of_no_thickness]));
+            assert_eq!((columns.len(), columns.strata_len()), (0, 0));
+        }
+        let thinnest = Stratum {
+            thickness_m: Some(f32::MIN_POSITIVE),
             ..basement()
         };
-        assert_refused(columns.push(ColumnState::default(), &[soil(), inverted]));
-        assert_eq!((columns.len(), columns.strata_len()), (0, 0));
-        let of_no_thickness = Stratum {
-            thickness_m: Some(0.0),
-            ..basement()
-        };
-        columns
-            .push(ColumnState::default(), &[of_no_thickness])
-            .unwrap();
+        columns.push(ColumnState::default(), &[thinnest]).unwrap();
     }
 
     #[test]

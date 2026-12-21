@@ -948,10 +948,11 @@ keeps no blocks.
 
 `push` refuses over 255 strata (`more strata than a column holds`), a material or form the names
 do not list (`a material the planet does not name`, `a form the planet does not name`), a
-thickness under 0 (`a stratum of thickness under nought`), and air that is the column's first
+thickness of 0 or under (`a stratum of thickness nought or under`: a stratum of no thickness is
+no stratum), and air that is the column's first
 stratum (`a column that begins with air`), its last (`a column that ends in air`) or of unknown
-thickness (`air of no known thickness`). Reading does not check air again: a file another
-writer made is read as stored.
+thickness (`air of no known thickness`). Reading does not check thickness or air again: a file
+another writer made is read as stored.
 
 `Column`: `.len()`, `.is_empty()`, `.strata_range()`, `.state()`, `.stratum(index_from_top)`,
 `.strata()`, `.material_name(index_from_top)`, `.form_name(index_from_top)`,
