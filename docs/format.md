@@ -28,7 +28,7 @@ cells.
 | Part | Bytes | Deflated |
 |---|---|---|
 | `MAGIC`, `wplanet\0` | 8 | no |
-| `VERSION`, 2 | `u32` | no |
+| `VERSION`, 3 | `u32` | no |
 | name | text | no |
 | seed | `u32` | no |
 | radius, metres | `u32` | no |
@@ -60,7 +60,7 @@ it.
 | Refused | Error text |
 |---|---|
 | first 8 bytes not `MAGIC` | `not a wildeplanet file` |
-| a version other than 2 | `a version of the planet file this reader does not read` |
+| a version other than 3 | `a version of the planet file this reader does not read` |
 | no tail, or a tail pointing outside the file | `a planet cut short` |
 | a directory inflating past 64 MiB | `a directory longer than a reader will read` |
 | a section past the directory's start | `a section lies outside the file` |
@@ -84,14 +84,14 @@ into blocks a reader inflates one at a time.
 
 | Piece | Holds |
 |---|---|
-| surface | each cell's elevation and the water and ice on it |
-| band 0 | each cell's water and ice, the strata whose tops lie above the first band top, and each column's state |
+| surface | each cell's elevation, the ice on it and whether it is sea |
+| band 0 | each cell's ice, the strata whose tops lie above the first band top, and each column's state |
 | band *k*, *k* ≥ 1 | each cell's strata whose tops lie from band top *k*−1 down to band top *k* |
 
 **Bands.**
 
-- Depth is counted down from the solid ground, under any water and ice at the column's top.
-  Water and ice at the top are always in band 0.
+- Depth is counted down from the solid ground, under any ice at the column's top. Ice at the
+  top is always in band 0.
 - A stratum lies whole in the band its top's depth falls in, however far down it reaches.
 - A stratum whose top lies exactly on a band top is in the deeper band.
 - A stratum of thickness not known reaches down without end: every stratum under it is in the
@@ -122,14 +122,16 @@ section's start plus the file lengths of the pieces before it.
 
 | Array | Type |
 |---|---|
-| `elevation_m`: the column's top in metres over 0, the water's or ice's top where there is any | N × `i16` |
-| `water_depth_m`: water and ice on the solid ground, whole metres, 0 on bare ground | N × `u16` |
+| `elevation_m`: the column's top in metres over the sea, the ice's top where there is ice | N × `i16` |
+| `ice_depth_m`: ice and snow on the solid ground, whole metres, 0 on bare ground | N × `u16` |
+| `is_sea`: cell *i* is bit *i* mod 8 of byte *i* / 8, from the lowest bit | ⌈N/8⌉ bytes |
 
 - A cell's elevation and each of its strata's thicknesses are means over the cell by area,
   not the values at its middle. The test planet writes the middle's.
-- Solid elevation is `elevation_m` − `water_depth_m` (`Surface::solid_elevation_m`, `i32`).
-- The writer works out `water_depth_m` from the column's top water strata, rounded and held to
+- Solid elevation is `elevation_m` − `ice_depth_m` (`Surface::solid_elevation_m`, `i32`).
+- The writer works out `ice_depth_m` from the column's top ice strata, rounded and held to
   0 ..= 65,535. The strata hold the true depth.
+- The sea is the cells marked sea (The sea, below).
 
 **A band piece**, for a block of N cells holding S strata in the band:
 
@@ -164,19 +166,20 @@ section's start plus the file lengths of the pieces before it.
 
 - The column's top is `elevation_m`. A boundary lies at the elevation less the thicknesses above
   it.
-- Water strata are the strata from the top whose form is `liquid`, `ice` or `snow`
-  (`Form::is_water`), before the first stratum of any other form. A sea laid by `cover_with_sea`
-  is `salt water` in the form `liquid`.
+- Ice strata are the strata from the top whose form is `ice` or `snow` (`Form::is_ice`),
+  before the first stratum of any other form. Their material is `ice`.
+- No stratum is liquid water. Rivers and lakes are the `water` section's, the sea the sea
+  cells'. Water under the ground, a flooded cave or an aquifer, is not said.
 - An air stratum, one whose form is `gas` (`Form::is_gas`), is empty space of its thickness
   between the stratum over it and the one under: an overhang, an arch, an undercut, a cave.
   The columns beside it say what it opens onto. Its material is `air`.
   - Air over a column's top is never stored.
-  - Not known and empty stay apart: a stratum of unknown material is rock or water nobody
+  - Not known and empty stay apart: a stratum of unknown material is rock or ice nobody
     named.
   - Its traits, age, setting, event and strain are stored as given and say nothing.
   - Depths are thicknesses summed, air's included. Solid elevation is the top of the highest
-    ground, a roof's where there is one. Water under a roof is a water stratum lower down
-    and is not among the column's water strata.
+    ground, a roof's where there is one. Ice under a roof is an ice stratum lower down and is
+    not among the column's ice strata.
   - A band of a column cut by depth may begin or end in air.
 - A last stratum whose depth is not known has thickness not known.
 - A loose or soil stratum's thickness is the cell's average.
@@ -444,10 +447,9 @@ is under water, at whatever detail a reader has its ground, and ground over it i
 - Only the outline decides where. A hollow inside it and under the water is wet whether or
   not the ground joins it to the rest. A writer that wants a hollow dry draws the outline
   round it.
-- The water lies on the ground's top. Air inside a column under a body is air unless the
-  column says water.
+- The water lies on the ground's top. Air inside a column under a body is air.
 - The ground's columns say the floor. The file does not check that the ground has the
-  hollow, and a writer need not put a body's water on its columns as strata, though it may.
+  hollow. No stratum holds the water.
 - No depth is stored.
 
 **The outline** is corners joined by great-circle arcs, the last to the first.
@@ -471,11 +473,16 @@ with its bed no higher than the water, and the reach that leaves begins inside l
   there as at a mouth. What leaves need not be what enters.
 - A body nothing leaves ends its basin, as a reach flowing into nothing does.
 
-**The sea** is not a body. It is said by the columns: a column under the sea has salt water
-on top (`cover_with_sea`). The same rule fills it at finer detail: ground in or beside a
-column under the sea is under the sea wherever it stands below 0, so a coast is where the
-ground meets 0 and not a cell's edge. Ground below 0 with no sea column beside it is dry.
-This floods dry ground below 0 that a barrier narrower than a cell keeps the sea from.
+**The sea** is not a body. It is the ground's cells marked sea in the surface piece
+(`Surface::is_sea`, `PlanetGround::is_sea`).
+
+- It stands at 0 (`SEA_LEVEL_M`): elevations are counted from it, so no level is stored.
+- Inside a sea cell, ground under 0 is sea at whatever detail a reader has its ground, so a
+  coast is where the ground meets 0 and sharpens with the ground. Ground over 0 in a sea
+  cell is an island.
+- A cell not marked is dry however low. Which ground the sea reaches is the writer's answer;
+  a basin under 0 behind a ridge is dry if its writer leaves it unmarked.
+- Where a sea cell meets a land cell, the shore between them is the reader's.
 
 ### Reaches
 
@@ -618,20 +625,20 @@ temperature and rain by the criteria of Beck et al. 2018 (Scientific Data 5, 180
 
 ## The lists
 
-**Materials**, `material::Material`, the list in `format/src/material_list.rs`: 180. The rocks of
+**Materials**, `material::Material`, the list in `format/src/material_list.rs`: 179. The rocks of
 Wikipedia's List of rock types as it stood on 2026-12-12, each under one name, with `rock salt`,
-`gypsum` and `peat`, `salt water` and `fresh water`, and `air`. Lower case with spaces: `granite`,
-`alkali feldspar granite`, `salt water`. Each has a `MaterialFamily`: `Plutonic`, `Volcanic`,
-`Clastic`, `ChemicalOrOrganic`, `Metamorphic`, `Water`, `Gas`.
+`gypsum` and `peat`, `ice`, and `air`. Lower case with spaces: `granite`,
+`alkali feldspar granite`, `rock salt`. Each has a `MaterialFamily`: `Plutonic`, `Volcanic`,
+`Clastic`, `ChemicalOrOrganic`, `Metamorphic`, `Ice`, `Gas`. No material is liquid water.
 
-**Forms**, `material::Form`, 23, stored by name:
+**Forms**, `material::Form`, 22, stored by name:
 
 | Group | Test | Forms |
 |---|---|---|
 | rock | | `solid` |
 | loose ground | `Form::is_loose` | `boulders`, `gravel`, `sand`, `silt`, `clay`, `mixed sizes` |
 | soil, twelve textures | `Form::is_soil` | `soil sand`, `loamy sand`, `sandy loam`, `loam`, `silt loam`, `soil silt`, `sandy clay loam`, `clay loam`, `silty clay loam`, `sandy clay`, `silty clay`, `soil clay` |
-| water | `Form::is_water` | `liquid`, `ice`, `snow` |
+| ice | `Form::is_ice` | `ice`, `snow` |
 | air | `Form::is_gas` | `gas` |
 
 **Settings**, `material::Setting`, stored by number: 1 `ridge`, 2 `craton`, 3 `arc`, 4 `rift`,
@@ -755,7 +762,7 @@ re-exported at the crate root.
 
 | Item | Does |
 |---|---|
-| `MAGIC`, `VERSION` | the file's first 8 bytes; 2 |
+| `MAGIC`, `VERSION` | the file's first 8 bytes; 3 |
 | `read_version(impl Read)` | the version a file says |
 | `Header { name, seed, radius_m }` | what precedes the sections |
 | `SectionKind::{Field, Ground, Orbit, Water, Other(u8)}` | a section's kind |
@@ -795,14 +802,14 @@ keeps no blocks.
 | `GroundReader::open(from)` | the reader | the directory |
 | `.header()`, `.layout()` | the header; the layout | nothing |
 | `.piece_sizes()` | `Vec<PieceSizes { deflated_bytes, inflated_bytes }>`: surfaces, then each band, over every block | nothing |
-| `.read_surface(BlockId)` | `Surface { elevation_m, water_depth_m }` | the surface |
+| `.read_surface(BlockId)` | `Surface { elevation_m, ice_depth_m, is_sea }` | the surface |
 | `.is_empty_from_band(BlockId, band)` | whether the block has no strata in the band nor any deeper | nothing |
 | `.read_band(BlockId, band)` | `Band { columns, has_deeper_strata }` | that band |
 | `.read_block(BlockId, Depth)` | a `Patch` of the whole block | the surface and the bands the depth reaches, skipping empty ones |
 | `.read_tile(Tile, Depth, on_patch)` | the tile's cells as one `Patch` a block, in block order, to `on_patch` | the same, for each block |
 
-- `Depth::Surface`: no strata. `Depth::DownToM(m)`: the water and ice, and each stratum whose top
-  lies less than `m` under the solid ground; at 0 or less, the water and ice alone.
+- `Depth::Surface`: no strata. `Depth::DownToM(m)`: the ice, and each stratum whose top lies less
+  than `m` under the solid ground; at 0 or less, the ice alone.
   `Depth::Full`: every stratum.
 - `Patch { face, first_row, first_column, row_count, column_count, surface, columns }`:
   `columns` is `None` at `Depth::Surface`.
@@ -814,8 +821,8 @@ keeps no blocks.
 |---|---|
 | `PlanetWriter::begin_ground(layout)` | opens the ground |
 | `Block::new(&layout)`, `.clear()` | a block of no cells; empties it, keeping its room |
-| `Block::push(elevation_m: i16, ColumnState, &[Stratum])` | adds the next cell |
-| `Block::push_column(elevation_m: i16, Column)` | adds the next cell from a column held already |
+| `Block::push(elevation_m: i16, is_sea: bool, ColumnState, &[Stratum])` | adds the next cell |
+| `Block::push_column(elevation_m: i16, is_sea: bool, Column)` | adds the next cell from a column held already |
 | `Block::deflate()` | the block's pieces deflated, a `DeflatedBlock`; runs on any thread |
 | `GroundWriter::write_block(&DeflatedBlock)` | writes the next block in `BlockLayout::block_ids` order |
 | `GroundWriter::write_every_block(fill_block)` | calls `fill_block(BlockId, &mut Block)` for every block, filling and deflating across threads a batch at a time, and writes them in order |
@@ -843,7 +850,7 @@ keeps no blocks.
 | `Traits { stony, carbon, rust, spare }`, `Traits::MAX`, `Traits::from_byte(u8)` | a stratum's traits |
 | `RecordedTraits { stony, carbon, rust }` | which traits a file records |
 | `NameTable::new(materials, forms)`, `NameTable::known()` | a file's names; every name the crate knows |
-| `NameTable::materials()`, `.forms()`, `.material_name(u8)`, `.form_name(u8)`, `.is_water_form(u8)`, `.is_gas_form(u8)` | names by stored number |
+| `NameTable::materials()`, `.forms()`, `.material_name(u8)`, `.form_name(u8)`, `.is_ice_form(u8)`, `.is_gas_form(u8)` | names by stored number |
 | `Columns` | columns as stored: counts, then each stratum value as an array |
 | `Column` | one column of a `Columns` |
 
@@ -871,7 +878,7 @@ writer made is read as stored.
 
 `Column`: `.len()`, `.is_empty()`, `.strata_range()`, `.state()`, `.stratum(index_from_top)`,
 `.strata()`, `.material_name(index_from_top)`, `.form_name(index_from_top)`,
-`.water_strata_count()`, `.water_depth_m()`. `.stratum` and the name calls panic for an index
+`.ice_strata_count()`, `.ice_depth_m()`. `.stratum` and the name calls panic for an index
 past the column's strata.
 
 ### `material`
@@ -880,7 +887,7 @@ past the column's strata.
 |---|---|
 | `Material::ALL`, `Material::<NAME>` constants, `.name()`, `.family()`, `Material::from_name` | the materials |
 | `MaterialFamily` | a material's family |
-| `Form::ALL`, `.name()`, `Form::from_name`, `.is_soil()`, `.is_loose()`, `.is_water()`, `.is_gas()` | the forms |
+| `Form::ALL`, `.name()`, `Form::from_name`, `.is_soil()`, `.is_loose()`, `.is_ice()`, `.is_gas()` | the forms |
 | `Setting`, `Event`: `ALL`, `.name()`, `from_name`, `.number()`, `from_number(u8)` | stored by number from 1; `from_number` gives `None` for 0 and past the last |
 
 ### `field`
@@ -1014,21 +1021,21 @@ one start of the year`).
 
 ### `planet_ground`
 
-`PlanetGround` holds every cell's elevation and column in grid order.
+`PlanetGround` holds every cell's elevation, sea bit and column in grid order.
 
 | Item | Does |
 |---|---|
-| `PlanetGround::new(header, layout, elevation_m, columns)` | refuses arrays not one a cell, or columns the layout does not accept |
-| `PlanetGround::from_solid_elevations(header, grid, recorded_traits, &[i16], column_under)` | default layout; covers ground under 0 with sea |
+| `SEA_LEVEL_M` | 0, where the sea stands |
+| `PlanetGround::new(header, layout, elevation_m, is_sea, columns)` | refuses arrays not one a cell, or columns the layout does not accept |
+| `PlanetGround::from_solid_elevations(header, grid, recorded_traits, &[i16], is_sea: Vec<bool>, column_under)` | default layout; a column's top is its solid ground plus its top ice |
 | `.with_layout(layout)` | the same ground cut another way |
 | `.write(impl Write)` | a file of the ground alone |
 | `PlanetGround::read(impl Read + Seek)`, `PlanetGround::read_at(impl ReadAt)` | the whole ground |
 | `PlanetGround::read_sampled(impl ReadAt + Sync, cells_per_side)` | a ground on a grid that wide, or the planet's own if no wider: each cell holds the planet's elevation and column at the cell's middle, no blend. Holds a block a thread and the columns taken, never the planet. Inflates every block a cell's middle falls in |
 | `.header`, `.grid()`, `.layout()`, `.columns()` | |
 | `.elevation_m(sample)` | the column's top, `i16` |
-| `.solid_elevation_m(sample)` | the top less the column's water strata, `f32` |
-| `is_under_sea(solid_elevation_m: i16)` | whether solid ground lies under 0 |
-| `cover_with_sea(solid_elevation_m: i16, &mut Vec<Stratum>)` | puts `salt water`, `liquid`, from the ground up to 0 on top of a column under 0; gives the column's top |
+| `.is_sea(sample)` | whether the cell is sea |
+| `.solid_elevation_m(sample)` | the top less the column's ice strata, `f32` |
 
 ### `read_at`
 
@@ -1046,8 +1053,9 @@ climate the orbit and the ground give and the biome and root depth that climate 
 
 | Item | Does |
 |---|---|
-| `column(direction, seed, radius_m, grid, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, before any sea, with the soil of the biome if one is given. Wear, bend and strain come from the broad ground alone, the same on every grid |
+| `column(direction, seed, radius_m, grid, Option<Biome>)` | the `ColumnState` and the strata below, from the top down, with the soil of the biome if one is given. Wear, bend and strain come from the broad ground alone, the same on every grid |
 | `solid_elevation_m(direction, seed, grid)` | solid ground height, `i16` metres, below |
+| `is_under_sea(solid_elevation_m: i16)` | whether the test planet marks a cell sea: every cell whose ground is under 0, joined to the rest or not |
 | `planet(name, seed, radius_m, grid, &Orbit)` | the planet's ground as a `PlanetGround`, its soil that of the orbit's climate. Refuses what `Climate::new` refuses |
 | `routed_water(seed, radius_m, &Climate, ground_grid)` | a `RoutedWater { water, drains_to }`: the planet's `Water` and the `drains_to` field of it, below |
 | `write(name, seed, radius_m, grid, &Orbit, to)` | a file of the orbit, the water, `drains_to`, that ground, `temperature`, `rain`, `biome` and `root_depth`, the ground and the last two a block at a time, never holding the planet |
@@ -1164,7 +1172,8 @@ are Earth's whatever the planet's radius, so a small planet keeps Earth's belts.
 
 From the top down a column is a soil, on land where the wear leaves any, then what the wear
 left of its province's beds, then the province's basement, of thickness not known. A bed
-worn away whole is left out. Ground under 0 gets `salt water` on top by `cover_with_sea`.
+worn away whole is left out. A cell whose ground is under 0 is marked sea (`is_under_sea`).
+No column carries ice yet.
 
 | Stratum | Material | Form | Thickness | Age | Setting | Event | Strain |
 |---|---|---|---|---|---|---|---|

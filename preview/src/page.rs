@@ -73,7 +73,7 @@ fn numbers(globe: &Globe) -> Vec<u8> {
     let mut numbers: Vec<u8> = heights_m
         .flat_map(|height_m| height_m.to_le_bytes())
         .collect();
-    numbers.extend(&globe.is_under_water);
+    numbers.extend(&globe.is_sea);
     for layer in &globe.layers {
         numbers.extend(&layer.steps);
     }
@@ -182,10 +182,7 @@ mod tests {
             inflated[..size_of::<i16>()],
             globe.solid_corner_heights_m[0].to_le_bytes()
         );
-        assert_eq!(
-            inflated[heights_len..heights_len + cells],
-            globe.is_under_water
-        );
+        assert_eq!(inflated[heights_len..heights_len + cells], globe.is_sea);
         let last_layer = &inflated[layers_end - cells..layers_end];
         assert_eq!(last_layer, globe.layers.last().unwrap().steps);
     }

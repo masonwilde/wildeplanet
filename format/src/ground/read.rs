@@ -26,8 +26,8 @@ pub struct PieceSizes {
 pub enum Depth {
     /// The surface alone and no strata.
     Surface,
-    /// Any water and ice on the solid ground, and every stratum whose top lies less than this
-    /// many metres under it: at nought or less, the water and ice alone.
+    /// Any ice on the solid ground, and every stratum whose top lies less than this many
+    /// metres under it: at nought or less, the ice alone.
     DownToM(f32),
     /// Every stratum.
     Full,
@@ -206,7 +206,7 @@ impl<R: ReadAt> GroundReader<R> {
 
     /// Each cell's column from the bands' strata one after another, stopping where a stratum's
     /// top lies as deep as `down_to_m` under the solid ground. The first band is the planet's
-    /// first, which holds the water and ice and the columns' own state.
+    /// first, which holds the ice and the columns' own state.
     fn join_bands(&self, mut bands: Vec<Band>, down_to_m: Option<f32>) -> io::Result<Columns> {
         if down_to_m.is_none() && bands.len() == 1 {
             return Ok(bands.remove(0).columns);
@@ -219,14 +219,14 @@ impl<R: ReadAt> GroundReader<R> {
         );
         for cell in 0..cells {
             let top = bands[0].columns.column(cell);
-            let mut water_left = top.water_strata_count();
+            let mut ice_left = top.ice_strata_count();
             let mut top_depth_m = 0.0f32;
             'bands: for band in &bands {
                 let source = &band.columns;
                 let strata = source.column(cell).strata_range();
                 for index in strata.clone() {
-                    if water_left > 0 {
-                        water_left -= 1;
+                    if ice_left > 0 {
+                        ice_left -= 1;
                         continue;
                     }
                     if down_to_m.is_some_and(|down_to_m| top_depth_m >= down_to_m) {
@@ -260,9 +260,10 @@ fn crop_patch(patch: Patch, rows: Range<u32>, columns: Range<u32>) -> io::Result
         elevation_m: cells()
             .map(|cell| patch.surface.elevation_m[cell])
             .collect(),
-        water_depth_m: cells()
-            .map(|cell| patch.surface.water_depth_m[cell])
+        ice_depth_m: cells()
+            .map(|cell| patch.surface.ice_depth_m[cell])
             .collect(),
+        is_sea: cells().map(|cell| patch.surface.is_sea[cell]).collect(),
     };
     let cropped_columns = match &patch.columns {
         None => None,

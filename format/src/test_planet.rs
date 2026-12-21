@@ -34,9 +34,15 @@ use crate::field::Values;
 use crate::ground::{Block, GroundLayout};
 use crate::orbit::Orbit;
 use crate::planet::{Header, PlanetWriter};
-use crate::planet_ground::{PlanetGround, cover_with_sea, is_under_sea};
+use crate::planet_ground::{PlanetGround, SEA_LEVEL_M};
 use crate::root_depth;
 use crate::water::DEFAULT_INDEX_CELLS_PER_SIDE;
+
+/// Whether the test planet's sea covers a cell whose solid ground stands this high, in whole
+/// metres: every cell under the sea's level is sea, however it is joined to the rest.
+pub fn is_under_sea(solid_elevation_m: i16) -> bool {
+    solid_elevation_m < SEA_LEVEL_M
+}
 
 /// The traits the test planet's strata record.
 const RECORDED_TRAITS: RecordedTraits = RecordedTraits {
@@ -133,7 +139,7 @@ fn sample_directions(grid: CubeGrid) -> impl Iterator<Item = DVec3> {
 }
 
 /// The test planet of a seed on a grid under an orbit: [`solid_elevation_m`] at every sample,
-/// salt water over what lies under nought, and its [`column`] under each, with the soil of
+/// the sea over what lies under nought ([`is_under_sea`]), and its [`column`] under each, with the soil of
 /// the biome the orbit's [`Climate`] grows there. Refuses an orbit [`Climate::new`] refuses.
 pub fn planet(
     name: &str,
@@ -158,11 +164,16 @@ pub fn planet(
         let biome = climate.biome(direction, solid_elevations_m[sample]);
         column(direction, seed, radius_m, grid, biome)
     };
+    let is_sea = solid_elevations_m
+        .iter()
+        .map(|&solid_m| is_under_sea(solid_m))
+        .collect();
     PlanetGround::from_solid_elevations(
         header,
         grid,
         RECORDED_TRAITS,
         &solid_elevations_m,
+        is_sea,
         column_under,
     )
 }
@@ -215,9 +226,8 @@ pub fn write(
     ground.write_every_block(|id: BlockId, block: &mut Block| {
         for (direction, solid_m) in block_solid_elevations_m(block_layout, id, seed) {
             let biome = climate.biome(direction, solid_m);
-            let (state, mut strata) = column(direction, seed, radius_m, grid, biome);
-            let elevation_m = cover_with_sea(solid_m, &mut strata);
-            block.push(elevation_m, state, &strata)?;
+            let (state, strata) = column(direction, seed, radius_m, grid, biome);
+            block.push(solid_m, is_under_sea(solid_m), state, &strata)?;
         }
         Ok(())
     })?;
@@ -286,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ground_is_the_noise_over_its_column_with_soil_on_land_alone() {
+    fn the_ground_is_the_noise_over_its_column_with_the_sea_under_nought_and_soil_on_land_alone() {
         let planet = test_planet();
         let climate = Climate::new(SEED, &Orbit::EARTH, planet.grid()).unwrap();
         let (mut sea, mut soiled_land) = (0, 0);
@@ -302,17 +312,16 @@ mod tests {
             let (state, under_the_ground) =
                 super::column(direction, SEED, RADIUS_M, planet.grid(), biome);
             assert_eq!(planet.columns().column(sample).state(), state);
-            if noise_m < 0 {
+            assert_eq!(planet.elevation_m(sample), noise_m);
+            assert_eq!(column, under_the_ground);
+            assert_eq!(planet.is_sea(sample), noise_m < 0, "sample {sample}");
+            if planet.is_sea(sample) {
                 sea += 1;
-                assert_eq!(planet.elevation_m(sample), 0);
-                assert_eq!(column[0].material, Some(Material::SALT_WATER));
-                assert_eq!(column[1..], under_the_ground);
                 assert!(
                     !column.iter().any(is_soil),
                     "soil under the sea at sample {sample}"
                 );
             } else {
-                assert_eq!(column, under_the_ground);
                 soiled_land += usize::from(is_soil(&column[0]));
             }
         }
@@ -429,8 +438,7 @@ mod tests {
             let state = column.state();
             assert!(state.bend.is_some());
             assert!(state.eroded_thickness_m.is_some() && state.erosion_rate_m_per_my.is_some());
-            let ground = column.strata().skip(column.water_strata_count());
-            assert!(ground.into_iter().all(|stratum| stratum.strain.is_some()));
+            assert!(column.strata().all(|stratum| stratum.strain.is_some()));
         }
         assert!(planet.columns().recorded_traits().rust);
     }

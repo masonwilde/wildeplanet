@@ -1,8 +1,8 @@
 //! A planet's ground, cut into blocks a reader inflates one at a time.
 //!
 //! A block is a square of the planet's cells on one face. It is stored as pieces, each deflated
-//! on its own: its surface, how high each cell's top stands and how much water and ice lie on
-//! it, and then its strata in bands by how deep under the solid ground each stratum's top lies.
+//! on its own: its surface, how high each cell's top stands, how much ice lies on it and whether
+//! the sea covers it, and then its strata in bands by how deep under the solid ground each stratum's top lies.
 //! A reader that wants only heights inflates only surfaces, one that wants the shallow ground
 //! inflates the first band too, and the deep strata are inflated only where they are asked for.
 //!

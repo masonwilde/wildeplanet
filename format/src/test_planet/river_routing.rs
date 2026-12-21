@@ -29,7 +29,7 @@ use crate::cube::{CubeGrid, Face};
 use crate::deflate::{map_in_parallel, thread_count};
 use crate::drains_to::{self, DrainsTo};
 use crate::field::{Field, Values};
-use crate::planet_ground::is_under_sea;
+use crate::test_planet::is_under_sea;
 use crate::water::{Downstream, Reach, ReachPoint, Water, WaterBody};
 
 /// The widest grid the water is routed on, in cells a face side. The rivers of a ground wider

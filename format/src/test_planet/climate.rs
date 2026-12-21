@@ -34,7 +34,7 @@ use crate::climate::{YEAR_PART_COUNT, rain, temperature};
 use crate::cube::{CubeGrid, Face};
 use crate::field::{Field, Values};
 use crate::orbit::Orbit;
-use crate::planet_ground::is_under_sea;
+use crate::test_planet::is_under_sea;
 
 /// How many cells a face side the climate grid has, where the ground's has as many. At
 /// Earth's size a cell is 78 km across (worked out).

@@ -24,8 +24,8 @@ of any width is shown. Every block is still inflated once.
 
 - The ground raised on a sphere, north (+y) up. Drag spins, the wheel zooms.
 - **Relief raised**: ×1, true scale, to ×20.
-- **Water**: on, the top of each column is drawn and cells under water are blue. Off, the solid
-  ground is drawn.
+- **Water**: on, the top of each column is drawn, the sea's level over a sea cell's ground
+  under 0, and sea cells are blue. Off, the solid ground is drawn.
 - **Rivers and lakes**: shown only where the planet has a `water` section. Every reach
   along its curve, `LINES_PER_SEGMENT` (4) straight lines between each two points, at its
   bed's height, drawn over the ground on the side facing the viewer, brighter the more it
@@ -68,7 +68,7 @@ most. A layer of kinds names those met, up to 254.
 | Element | Holds |
 |---|---|
 | `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `watercourse_line_end_count`, `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
-| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 under water; a byte a cell for each layer in the list's order; then the water's line ends, two to a line, each five `f32` little-endian: direction, height in metres (a reach's bed, a body's water), flow in m³/s or −1 (`OUTLINE_FLOW`) for a line of a body's outline |
+| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 for sea; a byte a cell for each layer in the list's order; then the water's line ends, two to a line, each five `f32` little-endian: direction, height in metres (a reach's bed, a body's water), flow in m³/s or −1 (`OUTLINE_FLOW`) for a line of a body's outline |
 
 Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a row.
 

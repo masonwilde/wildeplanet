@@ -191,8 +191,7 @@ materials! {
     VOGESITE = "vogesite", Plutonic;
     WAD = "wad", Clastic;
 
-    SALT_WATER = "salt water", Water;
-    FRESH_WATER = "fresh water", Water;
+    ICE = "ice", Ice;
 
     AIR = "air", Gas;
 }

@@ -5,7 +5,7 @@ use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::drains_to;
 use wildeplanet_format::field::Field;
-use wildeplanet_format::planet_ground::PlanetGround;
+use wildeplanet_format::planet_ground::{PlanetGround, SEA_LEVEL_M};
 use wildeplanet_format::water::Water;
 
 use crate::layer::Layer;
@@ -19,10 +19,11 @@ pub struct Globe {
     pub grid: CubeGrid,
     /// How high the solid ground stands at every cell corner, in [`corner_heights_m`]'s order.
     pub solid_corner_heights_m: Vec<i16>,
-    /// The same for the top of each column, the water's surface over a sea or a lake.
+    /// The same for the top of each column, its ice's where it has ice and the sea's where the
+    /// sea covers it.
     pub surface_corner_heights_m: Vec<i16>,
-    /// One for a cell whose column has water on top and nought for any other, in grid order.
-    pub is_under_water: Vec<u8>,
+    /// One for a sea cell and nought for any other, in grid order.
+    pub is_sea: Vec<u8>,
     pub layers: Vec<Layer>,
     /// The planet's water as lines to draw: [`WATERCOURSE_LINE_END_NUMBERS`] numbers
     /// for each end of each line, [`LINES_PER_SEGMENT`] lines along the curve between every
@@ -99,15 +100,25 @@ impl Globe {
             grid,
             solid_corner_heights_m: corner_heights_of(&|sample| ground.solid_elevation_m(sample)),
             surface_corner_heights_m: corner_heights_of(&|sample| {
-                f32::from(ground.elevation_m(sample))
+                f32::from(surface_elevation_m(ground, sample))
             }),
-            is_under_water: columns
+            is_sea: samples
                 .iter()
-                .map(|column| u8::from(column.water_strata_count() > 0))
+                .map(|&sample| u8::from(ground.is_sea(sample)))
                 .collect(),
             layers,
             watercourse_line_ends: Vec::new(),
         }
+    }
+}
+
+/// How high a sample's top stands, the sea's where the sea covers ground under it.
+fn surface_elevation_m(ground: &PlanetGround, sample: usize) -> i16 {
+    let top_m = ground.elevation_m(sample);
+    if ground.is_sea(sample) {
+        top_m.max(SEA_LEVEL_M)
+    } else {
+        top_m
     }
 }
 
@@ -170,10 +181,10 @@ fn top_rock<'a>(column: &Column<'a>) -> Option<&'a str> {
         .and_then(|index| column.material_name(index))
 }
 
-/// The soil or loose ground a column has for its top under any water, none where that top is
-/// rock or the column is water all the way down.
+/// The soil or loose ground a column has for its top under any ice, none where that top is
+/// rock or the column is ice all the way down.
 fn top_soil(column: &Column<'_>) -> Option<Stratum> {
-    let top = column.water_strata_count();
+    let top = column.ice_strata_count();
     let stratum = (top < column.len()).then(|| column.stratum(top))?;
     stratum
         .form
@@ -201,13 +212,13 @@ fn column_layers(columns: &[Column<'_>], recorded: RecordedTraits) -> Vec<Layer>
     let top_rocks: Vec<Option<&str>> = columns.iter().map(top_rock).collect();
     let ground_tops: Vec<Option<&str>> = columns
         .iter()
-        .map(|column| column.form_name(column.water_strata_count()))
+        .map(|column| column.form_name(column.ice_strata_count()))
         .collect();
     [
         Layer::kinds("top rock", &top_rocks),
         Layer::kinds("top of the ground", &ground_tops),
         measure("soil depth", "m", false, &|column| {
-            let has_ground = column.water_strata_count() < column.len();
+            let has_ground = column.ice_strata_count() < column.len();
             let soil_depth_m = top_soil(column).map_or(Some(0.0), |soil| soil.thickness_m);
             soil_depth_m.filter(|_| has_ground)
         }),
@@ -417,14 +428,18 @@ mod tests {
     }
 
     #[test]
-    fn water_is_over_the_cells_whose_solid_ground_is_under_the_surface() {
+    fn the_sea_is_drawn_over_the_sea_cells_and_its_surface_stands_at_the_seas_level() {
         let ground = earth_planet("wet", CubeGrid::new(16));
         let globe = Globe::new(&ground, &[], 16);
-        for (cell, &is_under_water) in globe.is_under_water.iter().enumerate() {
-            let is_solid_lower =
-                ground.solid_elevation_m(cell) < f32::from(ground.elevation_m(cell));
-            assert_eq!(is_under_water == 1, is_solid_lower);
+        for (cell, &is_sea) in globe.is_sea.iter().enumerate() {
+            assert_eq!(is_sea == 1, ground.is_sea(cell));
+            let surface_m = surface_elevation_m(&ground, cell);
+            if ground.is_sea(cell) {
+                assert_eq!(surface_m, SEA_LEVEL_M.max(ground.elevation_m(cell)));
+            } else {
+                assert_eq!(surface_m, ground.elevation_m(cell));
+            }
         }
-        assert!(globe.is_under_water.contains(&0) && globe.is_under_water.contains(&1));
+        assert!(globe.is_sea.contains(&0) && globe.is_sea.contains(&1));
     }
 }

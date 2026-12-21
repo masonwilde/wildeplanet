@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use super::layout::SURFACE_PIECE;
 use super::*;
 use crate::blocks::{BlockId, DEFAULT_BLOCK_SIDE, MAX_BLOCK_SIDE, Tile};
-use crate::columns::tests::{basement, bent, folded_limestone, recorded_traits, sea, soil};
+use crate::columns::tests::{basement, bent, folded_limestone, ice_sheet, recorded_traits, soil};
 use crate::columns::{ColumnState, NameTable, RecordedTraits, Stratum};
 use crate::cube::{CubeGrid, Face};
 use crate::material::{Form, Material};
@@ -17,7 +17,10 @@ use crate::read_at::{LockedSeekReader, ReadAt};
 const CELLS_PER_SIDE: u32 = 8;
 const BLOCK_SIDE: u32 = 4;
 const CELLS_PER_BLOCK: usize = (BLOCK_SIDE * BLOCK_SIDE) as usize;
-const SEA_DEPTH_M: u16 = 3_800;
+const ICE_SHEET_DEPTH_M: u16 = 3_800;
+/// Every how many samples one is iced, and every how many one is sea, so the two fall apart.
+const ICE_EVERY: usize = 3;
+const SEA_EVERY: usize = 5;
 const SOIL_THICKNESS_M: f32 = 0.02;
 
 /// How high a cell's top stands, its own state and its strata from the top down.
@@ -42,7 +45,12 @@ fn sandstone_thickness_m(sample: usize) -> f32 {
     (sample % 16) as f32 * 10.0
 }
 
-/// What a cell holds, unlike from cell to cell: a sea over some, soil over all, then
+/// Whether a cell is sea: some are, whatever their height.
+fn is_sea_cell(layout: &GroundLayout, face: Face, row: u32, column: u32) -> bool {
+    layout.grid().sample_index(face, row, column) % SEA_EVERY == 0
+}
+
+/// What a cell holds, unlike from cell to cell: an ice sheet over some, soil over all, then
 /// sandstone, folded limestone and a basement.
 fn cell(layout: &GroundLayout, face: Face, row: u32, column: u32) -> Cell {
     let sample = layout.grid().sample_index(face, row, column);
@@ -52,8 +60,8 @@ fn cell(layout: &GroundLayout, face: Face, row: u32, column: u32) -> Cell {
         folded_limestone(),
         basement(),
     ];
-    if sample % 3 == 0 {
-        strata.insert(0, sea());
+    if sample % ICE_EVERY == 0 {
+        strata.insert(0, ice_sheet());
     }
     (
         sample as i16 - 100,
@@ -74,7 +82,8 @@ fn build_block(
     let mut built = Block::new(layout);
     for (row, column) in layout.blocks.block_cells(block) {
         let (elevation_m, state, strata) = cell(layout, block.face, row, column);
-        built.push(elevation_m, state, &strata).unwrap();
+        let is_sea = is_sea_cell(layout, block.face, row, column);
+        built.push(elevation_m, is_sea, state, &strata).unwrap();
     }
     built
 }
@@ -89,7 +98,8 @@ fn write_ground(
         .write_every_block(|id, block| {
             for (row, column) in layout.blocks.block_cells(id) {
                 let (elevation_m, state, strata) = cell(layout, id.face, row, column);
-                block.push(elevation_m, state, &strata)?;
+                let is_sea = is_sea_cell(layout, id.face, row, column);
+                block.push(elevation_m, is_sea, state, &strata)?;
             }
             Ok(())
         })
@@ -103,7 +113,8 @@ struct ReadCell {
     row: u32,
     column: u32,
     elevation_m: i16,
-    water_depth_m: u16,
+    ice_depth_m: u16,
+    is_sea: bool,
     strata: Option<Vec<Stratum>>,
     state: ColumnState,
 }
@@ -119,7 +130,8 @@ fn read_tile<R: ReadAt>(reader: &GroundReader<R>, tile: Tile, depth: Depth) -> V
                     row: patch.first_row + index as u32 / patch.column_count,
                     column: patch.first_column + index as u32 % patch.column_count,
                     elevation_m: patch.surface.elevation_m[index],
-                    water_depth_m: patch.surface.water_depth_m[index],
+                    ice_depth_m: patch.surface.ice_depth_m[index],
+                    is_sea: patch.surface.is_sea[index],
                     strata: column.map(|column| column.strata().collect()),
                     state: column.map(|column| column.state()).unwrap_or_default(),
                 });
@@ -154,8 +166,16 @@ fn a_planet_written_in_blocks_reads_back_cell_for_cell() {
         for read in cells {
             let (elevation_m, state, strata) = cell(&layout, face, read.row, read.column);
             assert_eq!(
-                read.water_depth_m,
-                if strata[0] == sea() { SEA_DEPTH_M } else { 0 }
+                read.ice_depth_m,
+                if strata[0] == ice_sheet() {
+                    ICE_SHEET_DEPTH_M
+                } else {
+                    0
+                }
+            );
+            assert_eq!(
+                read.is_sea,
+                is_sea_cell(&layout, face, read.row, read.column)
             );
             assert_eq!(
                 (read.elevation_m, read.state, read.strata),
@@ -169,7 +189,7 @@ fn a_planet_written_in_blocks_reads_back_cell_for_cell() {
 }
 
 #[test]
-fn a_stratum_lies_whole_in_the_band_its_top_falls_in_and_water_does_not_count() {
+fn a_stratum_lies_whole_in_the_band_its_top_falls_in_and_ice_does_not_count() {
     let layout = layout();
     let reader = GroundReader::open(write_ground(&layout, cell)).unwrap();
     let (mut limestone_in_first_band, mut limestone_under_it) = (0, 0);
@@ -180,12 +200,12 @@ fn a_stratum_lies_whole_in_the_band_its_top_falls_in_and_water_does_not_count() 
         );
         for (index, (row, column)) in layout.blocks.block_cells(block).enumerate() {
             let (_, state, strata) = cell(&layout, block.face, row, column);
-            let water = usize::from(strata[0] == sea());
+            let ice = usize::from(strata[0] == ice_sheet());
             // Soil's top is at the ground and sandstone's just under it, so both are in the
             // first band however thick the sandstone. Limestone's top is under both.
             let limestone_top_m = SOIL_THICKNESS_M
                 + sandstone_thickness_m(layout.grid().sample_index(block.face, row, column));
-            let in_first_band = water
+            let in_first_band = ice
                 + if limestone_top_m < DEFAULT_FIRST_BAND_DEPTH_M {
                     3
                 } else {
@@ -223,10 +243,10 @@ fn three_bands() -> GroundLayout {
     }
 }
 
-/// A sea over beds whose tops lie exactly on the tops of the middle and the deep band.
+/// An ice sheet over beds whose tops lie exactly on the tops of the middle and the deep band.
 fn beds_on_the_band_tops() -> Vec<Stratum> {
     vec![
-        sea(),
+        ice_sheet(),
         sandstone(Some(MIDDLE_BAND_TOP_M)),
         sandstone(Some(DEEP_BAND_TOP_M - MIDDLE_BAND_TOP_M)),
         basement(),
@@ -346,10 +366,10 @@ fn a_tile_down_to_a_depth_holds_the_strata_whose_tops_are_above_it() {
     ] {
         for read in read_tile(&reader, tile, Depth::DownToM(depth_m)) {
             let (_, _, whole) = cell(&layout, face, read.row, read.column);
-            let water = usize::from(whole[0] == sea());
+            let ice = usize::from(whole[0] == ice_sheet());
             let mut top_depth_m = 0.0;
-            let mut wanted = whole[..water].to_vec();
-            for stratum in &whole[water..] {
+            let mut wanted = whole[..ice].to_vec();
+            for stratum in &whole[ice..] {
                 if top_depth_m < depth_m {
                     wanted.push(*stratum);
                 }
@@ -367,17 +387,17 @@ fn a_tile_down_to_a_depth_holds_the_strata_whose_tops_are_above_it() {
 }
 
 #[test]
-fn down_to_no_depth_is_the_water_and_ice_alone_and_a_depth_that_is_no_number_is_refused() {
+fn down_to_no_depth_is_the_ice_alone_and_a_depth_that_is_no_number_is_refused() {
     let layout = layout();
     let reader = GroundReader::open(write_ground(&layout, cell)).unwrap();
     let face = Face::ALL[0];
     for depth_m in [0.0, -5.0] {
         for read in read_tile(&reader, whole_face(face), Depth::DownToM(depth_m)) {
             let (_, state, whole) = cell(&layout, face, read.row, read.column);
-            let water = usize::from(whole[0] == sea());
+            let ice = usize::from(whole[0] == ice_sheet());
             assert_eq!(
                 (read.strata, read.state),
-                (Some(whole[..water].to_vec()), state)
+                (Some(whole[..ice].to_vec()), state)
             );
         }
     }
@@ -567,22 +587,22 @@ fn a_band_with_nothing_in_it_or_under_it_takes_no_bytes_and_its_cells_say_nothin
 #[test]
 fn the_solid_ground_is_read_from_the_surface_to_the_metre() {
     let iced = |layout: &GroundLayout, face: Face, row: u32, column: u32| {
-        let ice = Stratum {
-            material: Some(Material::FRESH_WATER),
-            form: Some(Form::Ice),
-            thickness_m: Some(1_200.4),
+        let snow = Stratum {
+            material: Some(Material::ICE),
+            form: Some(Form::Snow),
+            thickness_m: Some(30.3),
             ..Stratum::default()
         };
-        let lake = Stratum {
-            material: Some(Material::FRESH_WATER),
-            form: Some(Form::Liquid),
-            thickness_m: Some(30.3),
+        let ice = Stratum {
+            material: Some(Material::ICE),
+            form: Some(Form::Ice),
+            thickness_m: Some(1_200.4),
             ..Stratum::default()
         };
         (
             cell(layout, face, row, column).0,
             ColumnState::default(),
-            vec![ice, lake, basement()],
+            vec![snow, ice, basement()],
         )
     };
     let reader = GroundReader::open(write_ground(&layout(), iced)).unwrap();
@@ -596,9 +616,9 @@ fn the_solid_ground_is_read_from_the_surface_to_the_metre() {
         reader.read_band(block, 0).unwrap(),
     );
     for index in 0..CELLS_PER_BLOCK {
-        assert_eq!(surface.water_depth_m[index], 1_231);
-        let true_solid_m = f32::from(surface.elevation_m[index])
-            - first_band.columns.column(index).water_depth_m();
+        assert_eq!(surface.ice_depth_m[index], 1_231);
+        let true_solid_m =
+            f32::from(surface.elevation_m[index]) - first_band.columns.column(index).ice_depth_m();
         assert!((surface.solid_elevation_m(index) as f32 - true_solid_m).abs() <= 0.5);
     }
 }
@@ -693,7 +713,7 @@ fn a_ground_or_a_block_short_of_its_cells_or_given_too_many_is_refused() {
     assert_refused(Block::new(&layout).deflate());
     let first = layout.blocks.block_ids().next().unwrap();
     let mut block = build_block(&layout, first, cell);
-    assert_refused(block.push(0, ColumnState::default(), &[basement()]));
+    assert_refused(block.push(0, false, ColumnState::default(), &[basement()]));
 
     let mut writer = PlanetWriter::begin(Vec::new(), &header()).unwrap();
     let mut ground = writer.begin_ground(layout.clone()).unwrap();
@@ -750,7 +770,10 @@ fn the_sizes_of_the_pieces_are_those_the_file_holds() {
     let reader = GroundReader::open(file.clone()).unwrap();
     let sizes = reader.piece_sizes();
     assert_eq!(sizes.len(), 1 + layout.band_count());
-    let surface_bytes = (layout.grid().sample_count() * 2 * size_of::<u16>()) as u64;
+    let cells_per_block = layout.blocks.cells_per_block();
+    let surface_bytes_per_block =
+        cells_per_block * 2 * size_of::<u16>() + cells_per_block.div_ceil(u8::BITS as usize);
+    let surface_bytes = (layout.blocks.block_count() * surface_bytes_per_block) as u64;
     assert_eq!(sizes[SURFACE_PIECE].inflated_bytes, surface_bytes);
     let (_, section) = ground_section(&file);
     let deflated: u64 = sizes.iter().map(|sizes| sizes.deflated_bytes).sum();
@@ -763,26 +786,26 @@ fn the_sizes_of_the_pieces_are_those_the_file_holds() {
 }
 
 #[test]
-fn water_deeper_than_the_surface_can_say_is_stored_as_the_most_it_can() {
-    let abyss = |_: &GroundLayout, _: Face, _: u32, _: u32| {
-        let water = Stratum {
+fn ice_deeper_than_the_surface_can_say_is_stored_as_the_most_it_can() {
+    let ice_world = |_: &GroundLayout, _: Face, _: u32, _: u32| {
+        let ice = Stratum {
             thickness_m: Some(40_000.0),
-            ..sea()
+            ..ice_sheet()
         };
-        (0, ColumnState::default(), vec![water, water, basement()])
+        (0, ColumnState::default(), vec![ice, ice, basement()])
     };
     let layout = layout();
-    let reader = GroundReader::open(write_ground(&layout, abyss)).unwrap();
+    let reader = GroundReader::open(write_ground(&layout, ice_world)).unwrap();
     let block = layout.blocks.block_ids().next().unwrap();
     let surface = reader.read_surface(block).unwrap();
     assert!(
         surface
-            .water_depth_m
+            .ice_depth_m
             .iter()
             .all(|&depth_m| depth_m == u16::MAX)
     );
     let first_band = reader.read_band(block, 0).unwrap();
-    assert_eq!(first_band.columns.column(0).water_depth_m(), 80_000.0);
+    assert_eq!(first_band.columns.column(0).ice_depth_m(), 80_000.0);
 }
 
 #[test]
@@ -817,9 +840,9 @@ fn a_block_refuses_a_column_numbered_by_other_names_or_recording_other_traits() 
     same.push(ColumnState::default(), &[granite]).unwrap();
 
     let mut block = Block::new(&layout);
-    assert_refused(block.push_column(0, other_names.column(0)));
-    assert_refused(block.push_column(0, other_traits.column(0)));
-    block.push_column(0, same.column(0)).unwrap();
+    assert_refused(block.push_column(0, false, other_names.column(0)));
+    assert_refused(block.push_column(0, false, other_traits.column(0)));
+    block.push_column(0, false, same.column(0)).unwrap();
 }
 
 #[test]
@@ -831,7 +854,8 @@ fn a_cleared_block_gathers_another_block_the_same_as_a_new_one() {
     reused.clear();
     for (row, column) in layout.blocks.block_cells(second) {
         let (elevation_m, state, strata) = cell(&layout, second.face, row, column);
-        reused.push(elevation_m, state, &strata).unwrap();
+        let is_sea = is_sea_cell(&layout, second.face, row, column);
+        reused.push(elevation_m, is_sea, state, &strata).unwrap();
     }
     assert!(reused.deflate().unwrap() == build_block(&layout, second, cell).deflate().unwrap());
     assert!(reused.deflate().unwrap() != build_block(&layout, first, cell).deflate().unwrap());

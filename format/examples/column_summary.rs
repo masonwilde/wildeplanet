@@ -51,7 +51,7 @@ fn main() -> io::Result<()> {
     let mut top_form_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut soil_depths_m = Vec::new();
     let (mut land, mut rusted_soils, mut richest_soils) = (0, 0, 0);
-    for column in columns.iter() {
+    for (sample, column) in columns.iter().enumerate() {
         let state = column.state();
         sharper_bends.extend(state.bend.map(|bend| f64::from(bend.curvature_along_per_m)));
         if let Some(deepest) = column.strata().last() {
@@ -61,7 +61,7 @@ fn main() -> io::Result<()> {
             let event = deepest.event.map_or("not known", Event::name);
             *event_counts.entry(event.to_owned()).or_default() += 1;
         }
-        if column.water_strata_count() > 0 {
+        if ground.is_sea(sample) {
             continue;
         }
         land += 1;

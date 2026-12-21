@@ -7,29 +7,32 @@ use super::layout::GroundLayout;
 use crate::bytes::{ByteReader, decode_numbers, malformed};
 use crate::columns::{COLUMN_STATE_BYTES, ColumnState, Columns, MAX_STRATA, STRATUM_BYTES};
 
-/// The tops of cells, row by row: how high each stands, and how much water and ice lie on it.
+/// The tops of cells, row by row: how high each stands, how much ice lies on it and whether the
+/// sea covers it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Surface {
-    /// How high the top of each cell's column stands in metres over the sea at nought, the
-    /// water's or the ice's top where there is any.
+    /// How high the top of each cell's column stands in metres over the sea, the ice's top
+    /// where there is ice.
     pub elevation_m: Vec<i16>,
-    /// How deep water and ice stand on each cell's solid ground, in whole metres, nought on
-    /// bare ground. The strata hold the true depth.
-    pub water_depth_m: Vec<u16>,
+    /// How deep ice and snow lie on each cell's solid ground, in whole metres, nought on bare
+    /// ground. The strata hold the true depth.
+    pub ice_depth_m: Vec<u16>,
+    /// Whether the sea covers each cell: inside a sea cell, ground under nought is sea.
+    pub is_sea: Vec<bool>,
 }
 
 impl Surface {
-    /// The bytes a cell takes stored: its elevation and the water on it.
-    const BYTES_PER_CELL: usize = size_of::<i16>() + size_of::<u16>();
+    /// The bytes a cell's elevation and ice take stored, its sea bit aside.
+    const NUMBER_BYTES_PER_CELL: usize = size_of::<i16>() + size_of::<u16>();
 
     /// How high a cell's solid ground stands, in metres.
     pub fn solid_elevation_m(&self, cell: usize) -> i32 {
-        i32::from(self.elevation_m[cell]) - i32::from(self.water_depth_m[cell])
+        i32::from(self.elevation_m[cell]) - i32::from(self.ice_depth_m[cell])
     }
 
     /// The bytes the surface of this many cells takes stored.
     pub(super) fn encoded_len(cells: usize) -> usize {
-        cells * Self::BYTES_PER_CELL
+        cells * Self::NUMBER_BYTES_PER_CELL + bits_len(cells)
     }
 
     pub(super) fn encode(&self, into: &mut Vec<u8>) {
@@ -39,22 +42,48 @@ impl Surface {
                 .flat_map(|elevation_m| elevation_m.to_le_bytes()),
         );
         into.extend(
-            self.water_depth_m
+            self.ice_depth_m
                 .iter()
-                .flat_map(|water_depth_m| water_depth_m.to_le_bytes()),
+                .flat_map(|ice_depth_m| ice_depth_m.to_le_bytes()),
         );
+        encode_bits(&self.is_sea, into);
     }
 
     pub(super) fn decode(cells: usize, bytes: &[u8]) -> io::Result<Surface> {
         if bytes.len() != Self::encoded_len(cells) {
             return Err(malformed("a block's surface does not fill its cells"));
         }
-        let (elevation_m, water_depth_m) = bytes.split_at(cells * size_of::<i16>());
+        let (elevation_m, rest) = bytes.split_at(cells * size_of::<i16>());
+        let (ice_depth_m, sea_bits) = rest.split_at(cells * size_of::<u16>());
         Ok(Surface {
             elevation_m: decode_numbers(elevation_m, i16::from_le_bytes),
-            water_depth_m: decode_numbers(water_depth_m, u16::from_le_bytes),
+            ice_depth_m: decode_numbers(ice_depth_m, u16::from_le_bytes),
+            is_sea: decode_bits(cells, sea_bits),
         })
     }
+}
+
+/// The bytes a bit a cell takes for this many cells.
+fn bits_len(cells: usize) -> usize {
+    cells.div_ceil(u8::BITS as usize)
+}
+
+/// A bit a cell, the first cell in the lowest bit of the first byte.
+fn encode_bits(cells: &[bool], into: &mut Vec<u8>) {
+    let byte = |cells: &[bool]| {
+        cells
+            .iter()
+            .enumerate()
+            .fold(0u8, |byte, (bit, &is)| byte | u8::from(is) << bit)
+    };
+    into.extend(cells.chunks(u8::BITS as usize).map(byte));
+}
+
+/// This many cells' bits as [`encode_bits`] stores them. The bytes are `bits_len(cells)` long.
+fn decode_bits(cells: usize, bytes: &[u8]) -> Vec<bool> {
+    (0..cells)
+        .map(|cell| bytes[cell / u8::BITS as usize] >> (cell % u8::BITS as usize) & 1 != 0)
+        .collect()
 }
 
 /// The strata of a block's cells whose tops lie in one band of depth, cell by cell in the
@@ -92,7 +121,7 @@ impl Band {
     /// The bytes that come before a band's strata: each cell's count of strata, and a bit a
     /// cell for whether it has deeper strata.
     fn header_len(cells: usize) -> usize {
-        cells + cells.div_ceil(u8::BITS as usize)
+        cells + bits_len(cells)
     }
 
     /// The most bytes a band of this many cells takes stored: every cell with the most strata
@@ -107,15 +136,7 @@ impl Band {
             Self::header_len(self.columns.len()) + self.columns.encoded_len(with_column_state),
         );
         into.extend(self.columns.strata_counts());
-        let bits = |cells: &[bool]| {
-            cells
-                .iter()
-                .enumerate()
-                .fold(0u8, |bits, (bit, &has_deeper)| {
-                    bits | u8::from(has_deeper) << bit
-                })
-        };
-        into.extend(self.has_deeper_strata.chunks(u8::BITS as usize).map(bits));
+        encode_bits(&self.has_deeper_strata, into);
         self.columns.encode(into, with_column_state);
     }
 
@@ -127,10 +148,7 @@ impl Band {
         let cells = layout.blocks.cells_per_block();
         let mut rest = ByteReader(bytes);
         let strata_counts = rest.bytes(cells)?;
-        let bits = rest.bytes(cells.div_ceil(u8::BITS as usize))?;
-        let has_deeper_strata = (0..cells)
-            .map(|cell| bits[cell / u8::BITS as usize] >> (cell % u8::BITS as usize) & 1 != 0)
-            .collect();
+        let has_deeper_strata = decode_bits(cells, rest.bytes(bits_len(cells))?);
         let columns = Columns::decode(
             Arc::clone(&layout.names),
             layout.recorded_traits,

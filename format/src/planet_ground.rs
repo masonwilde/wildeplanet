@@ -11,59 +11,38 @@ use crate::columns::{ColumnState, Columns, RecordedTraits, Stratum};
 use crate::cube::{CubeGrid, Face};
 use crate::deflate::{map_in_parallel, thread_count};
 use crate::ground::{Block, Depth, GroundLayout, GroundReader};
-use crate::material::{Form, Material};
 use crate::planet::{Header, PlanetWriter};
 use crate::read_at::{LockedSeekReader, ReadAt};
 
-/// How high the sea stands that [`cover_with_sea`] covers ground with, in metres.
-const SEA_LEVEL_M: i16 = 0;
+/// Where the sea stands, in metres. Elevations are counted from the sea, so it stands at nought
+/// on every planet, and a sea cell is sea wherever its ground lies under this.
+pub const SEA_LEVEL_M: i16 = 0;
 
-/// A planet's elevation and columns on one grid.
+/// A planet's elevation, sea and columns on one grid.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanetGround {
     pub header: Header,
     layout: GroundLayout,
     elevation_m: Vec<i16>,
+    is_sea: Vec<bool>,
     columns: Columns,
 }
 
-/// Whether solid ground standing this high, in whole metres, lies under the sea
-/// [`cover_with_sea`] covers it with.
-pub fn is_under_sea(solid_elevation_m: i16) -> bool {
-    solid_elevation_m < SEA_LEVEL_M
-}
-
-/// Covers a column whose solid ground stands this high, in whole metres, with a sea standing at
-/// nought: ground under nought gets salt water up to nought as a stratum on top. Returns how
-/// high the column's top then stands.
-pub fn cover_with_sea(solid_elevation_m: i16, strata: &mut Vec<Stratum>) -> i16 {
-    if is_under_sea(solid_elevation_m) {
-        let depth_m = f32::from(SEA_LEVEL_M) - f32::from(solid_elevation_m);
-        let sea = Stratum {
-            material: Some(Material::SALT_WATER),
-            form: Some(Form::Liquid),
-            thickness_m: Some(depth_m),
-            ..Stratum::default()
-        };
-        strata.insert(0, sea);
-    }
-    solid_elevation_m.max(SEA_LEVEL_M)
-}
-
 impl PlanetGround {
-    /// A planet laid out so, of these elevations over these columns, refusing either that does
-    /// not hold one for every cell of the grid, and columns numbered by other names or
-    /// recording other traits than the layout's.
+    /// A planet laid out so, of these elevations and sea cells over these columns, refusing
+    /// any that does not hold one for every cell of the grid, and columns numbered by other
+    /// names or recording other traits than the layout's.
     pub fn new(
         header: Header,
         layout: GroundLayout,
         elevation_m: Vec<i16>,
+        is_sea: Vec<bool>,
         columns: Columns,
     ) -> io::Result<PlanetGround> {
         let cells = layout.grid().sample_count();
-        if elevation_m.len() != cells || columns.len() != cells {
+        if elevation_m.len() != cells || is_sea.len() != cells || columns.len() != cells {
             return Err(malformed(
-                "a planet's elevations and columns are not one a cell of its grid",
+                "a planet's elevations, sea and columns are not one a cell of its grid",
             ));
         }
         if !layout.accepts(&columns) {
@@ -75,36 +54,44 @@ impl PlanetGround {
             header,
             layout,
             elevation_m,
+            is_sea,
             columns,
         })
     }
 
-    /// A planet whose sea stands at nought, from how high its solid ground stands at each
-    /// sample, in whole metres, and what each sample's column holds from that ground down. Ground
-    /// under nought is covered by salt water up to nought, a stratum on top of its column, and
-    /// the column's top is then the sea's.
+    /// A planet from how high its solid ground stands at each sample, in whole metres, which
+    /// samples the sea covers, and what each sample's column holds from its top down. A
+    /// column's top is its ice's where ice lies on it.
     pub fn from_solid_elevations(
         header: Header,
         grid: CubeGrid,
         recorded_traits: RecordedTraits,
         solid_elevation_m: &[i16],
+        is_sea: Vec<bool>,
         mut column_under: impl FnMut(usize) -> (ColumnState, Vec<Stratum>),
     ) -> io::Result<PlanetGround> {
         let layout = GroundLayout::new(grid, recorded_traits);
         let mut columns = Columns::new(Arc::clone(&layout.names), recorded_traits);
         let mut elevation_m = Vec::with_capacity(solid_elevation_m.len());
         for (sample, &solid_elevation_m) in solid_elevation_m.iter().enumerate() {
-            let (state, mut strata) = column_under(sample);
-            elevation_m.push(cover_with_sea(solid_elevation_m, &mut strata));
+            let (state, strata) = column_under(sample);
             columns.push(state, &strata)?;
+            let ice_depth_m = columns.column(sample).ice_depth_m();
+            elevation_m.push(top_elevation_m(solid_elevation_m, ice_depth_m));
         }
-        PlanetGround::new(header, layout, elevation_m, columns)
+        PlanetGround::new(header, layout, elevation_m, is_sea, columns)
     }
 
     /// The same ground cut into other blocks and bands, refusing a layout of another grid,
     /// other names or other recorded traits.
     pub fn with_layout(self, layout: GroundLayout) -> io::Result<PlanetGround> {
-        PlanetGround::new(self.header, layout, self.elevation_m, self.columns)
+        PlanetGround::new(
+            self.header,
+            layout,
+            self.elevation_m,
+            self.is_sea,
+            self.columns,
+        )
     }
 
     /// Writes the planet as a file of its ground alone, its blocks deflated across cores.
@@ -120,7 +107,11 @@ impl PlanetGround {
     fn fill_block(&self, id: BlockId, block: &mut Block) -> io::Result<()> {
         for (row, column) in self.layout.blocks.block_cells(id) {
             let sample = self.layout.grid().sample_index(id.face, row, column);
-            block.push_column(self.elevation_m[sample], self.columns.column(sample))?;
+            block.push_column(
+                self.elevation_m[sample],
+                self.is_sea[sample],
+                self.columns.column(sample),
+            )?;
         }
         Ok(())
     }
@@ -141,6 +132,7 @@ impl PlanetGround {
             .collect::<io::Result<Vec<_>>>()?;
         let cells_per_side = layout.grid().cells_per_side();
         let mut elevation_m = Vec::with_capacity(layout.grid().sample_count());
+        let mut is_sea = Vec::with_capacity(layout.grid().sample_count());
         let mut columns = Columns::new(Arc::clone(&layout.names), layout.recorded_traits);
         columns.reserve(
             layout.grid().sample_count(),
@@ -160,12 +152,19 @@ impl PlanetGround {
                         .as_ref()
                         .expect("a block read whole has its columns");
                     elevation_m.push(patch.surface.elevation_m[cell]);
+                    is_sea.push(patch.surface.is_sea[cell]);
                     columns.extend_strata(block_columns, block_columns.column(cell).strata_range());
                     columns.end_column(block_columns.column(cell).state())?;
                 }
             }
         }
-        PlanetGround::new(reader.header().clone(), layout, elevation_m, columns)
+        PlanetGround::new(
+            reader.header().clone(),
+            layout,
+            elevation_m,
+            is_sea,
+            columns,
+        )
     }
 
     /// Reads a planet's ground onto a grid of `cells_per_side`, or onto its own where that is
@@ -182,21 +181,29 @@ impl PlanetGround {
         let taken_by_block: Vec<&[SampledCell]> = taken
             .chunk_by(|one, next| one.block_index == next.block_index)
             .collect();
-        let read_block = |_: &mut (), taken: &&[SampledCell]| -> io::Result<(Vec<i16>, Columns)> {
+        let read_block = |_: &mut (), taken: &&[SampledCell]| -> io::Result<SampledBlock> {
             let patch = reader.read_block(taken[0].block, Depth::Full)?;
             let block_columns = patch
                 .columns
                 .as_ref()
                 .expect("a block read whole has its columns");
-            let mut elevation_m = Vec::with_capacity(taken.len());
-            let mut columns = Columns::new(Arc::clone(&source.names), source.recorded_traits);
+            let mut sampled = SampledBlock {
+                elevation_m: Vec::with_capacity(taken.len()),
+                is_sea: Vec::with_capacity(taken.len()),
+                columns: Columns::new(Arc::clone(&source.names), source.recorded_traits),
+            };
             for taken in *taken {
-                elevation_m.push(patch.surface.elevation_m[taken.cell]);
+                sampled
+                    .elevation_m
+                    .push(patch.surface.elevation_m[taken.cell]);
+                sampled.is_sea.push(patch.surface.is_sea[taken.cell]);
                 let column = block_columns.column(taken.cell);
-                columns.extend_strata(block_columns, column.strata_range());
-                columns.end_column(column.state())?;
+                sampled
+                    .columns
+                    .extend_strata(block_columns, column.strata_range());
+                sampled.columns.end_column(column.state())?;
             }
-            Ok((elevation_m, columns))
+            Ok(sampled)
         };
         let blocks_taken = map_in_parallel(&taken_by_block, thread_count(), || (), read_block)
             .into_iter()
@@ -213,15 +220,23 @@ impl PlanetGround {
             ..GroundLayout::new(grid, source.recorded_traits)
         };
         let mut elevation_m = Vec::with_capacity(grid.sample_count());
+        let mut is_sea = Vec::with_capacity(grid.sample_count());
         let mut columns = Columns::new(Arc::clone(&layout.names), layout.recorded_traits);
         for (block, place) in place_of {
-            let (block_elevation_m, block_columns) = &blocks_taken[block];
-            elevation_m.push(block_elevation_m[place]);
-            let column = block_columns.column(place);
-            columns.extend_strata(block_columns, column.strata_range());
+            let sampled = &blocks_taken[block];
+            elevation_m.push(sampled.elevation_m[place]);
+            is_sea.push(sampled.is_sea[place]);
+            let column = sampled.columns.column(place);
+            columns.extend_strata(&sampled.columns, column.strata_range());
             columns.end_column(column.state())?;
         }
-        PlanetGround::new(reader.header().clone(), layout, elevation_m, columns)
+        PlanetGround::new(
+            reader.header().clone(),
+            layout,
+            elevation_m,
+            is_sea,
+            columns,
+        )
     }
 
     pub fn grid(&self) -> CubeGrid {
@@ -238,16 +253,35 @@ impl PlanetGround {
     }
 
     /// How high the top of a sample's column stands in whole metres, as the file stores it:
-    /// the water's surface over a sea or a lake.
+    /// the ice's top where ice lies on it.
     pub fn elevation_m(&self, sample: usize) -> i16 {
         self.elevation_m[sample]
     }
 
-    /// How high a sample's solid ground stands: its elevation less the water and ice its
-    /// column's top strata hold, which are not whole metres.
-    pub fn solid_elevation_m(&self, sample: usize) -> f32 {
-        f32::from(self.elevation_m(sample)) - self.columns.column(sample).water_depth_m()
+    /// Whether the sea covers a sample: ground in it under nought is sea.
+    pub fn is_sea(&self, sample: usize) -> bool {
+        self.is_sea[sample]
     }
+
+    /// How high a sample's solid ground stands: its elevation less the ice its column's top
+    /// strata hold, which is not whole metres.
+    pub fn solid_elevation_m(&self, sample: usize) -> f32 {
+        f32::from(self.elevation_m(sample)) - self.columns.column(sample).ice_depth_m()
+    }
+}
+
+/// One block's sampled cells, in the order they were taken.
+struct SampledBlock {
+    elevation_m: Vec<i16>,
+    is_sea: Vec<bool>,
+    columns: Columns,
+}
+
+/// How high a column's top stands in whole metres: its solid ground's height and the ice on it.
+fn top_elevation_m(solid_elevation_m: i16, ice_depth_m: f32) -> i16 {
+    (f32::from(solid_elevation_m) + ice_depth_m)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
 #[cfg(test)]
@@ -255,6 +289,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::material::{Form, Material};
     use crate::planet::tests::header;
 
     const SAMPLE_COUNT: i16 = 24;
@@ -270,60 +305,70 @@ mod tests {
         }
     }
 
-    /// Ground stepping up from under the sea to over it across the samples of a grid of two
-    /// cells a side, limestone over a basement under all of it.
+    /// Every how many samples one is marked sea, and every how many one carries ice, so that
+    /// sea and dry ground, iced and bare, fall at every height.
+    const SEA_EVERY: i16 = 3;
+    const ICE_EVERY: i16 = 4;
+    const ICE_THICKNESS_M: f32 = 30.0;
+
+    fn solid_elevation_m(sample: i16) -> i16 {
+        sample * STEP_M + LOWEST_M
+    }
+
+    fn glacier() -> Stratum {
+        Stratum {
+            material: Some(Material::ICE),
+            form: Some(Form::Ice),
+            thickness_m: Some(ICE_THICKNESS_M),
+            ..Stratum::default()
+        }
+    }
+
+    /// Ground stepping up from under nought to over it across the samples of a grid of two
+    /// cells a side, limestone over a basement under all of it, some samples iced and some
+    /// marked sea whatever their height.
     fn ground() -> PlanetGround {
-        let solid_elevation_m: Vec<i16> = (0..SAMPLE_COUNT)
-            .map(|sample| sample * STEP_M + LOWEST_M)
+        let solid_elevations_m: Vec<i16> = (0..SAMPLE_COUNT).map(solid_elevation_m).collect();
+        let is_sea = (0..SAMPLE_COUNT)
+            .map(|sample| sample % SEA_EVERY == 0)
             .collect();
         PlanetGround::from_solid_elevations(
             header(),
             CubeGrid::new(2),
             RecordedTraits::default(),
-            &solid_elevation_m,
-            |_| {
+            &solid_elevations_m,
+            is_sea,
+            |sample| {
                 let basement = Stratum {
                     material: Some(Material::GNEISS),
                     form: Some(Form::Solid),
                     ..Stratum::default()
                 };
-                (ColumnState::default(), vec![limestone(), basement])
+                let mut strata = vec![limestone(), basement];
+                if sample as i16 % ICE_EVERY == 0 {
+                    strata.insert(0, glacier());
+                }
+                (ColumnState::default(), strata)
             },
         )
         .unwrap()
     }
 
     #[test]
-    fn ground_under_nought_lies_under_as_much_salt_water_and_ground_over_it_under_none() {
+    fn a_columns_top_is_its_ice_where_it_has_ice_and_its_sea_is_what_the_writer_said() {
         let ground = ground();
-        let (mut under_sea, mut over_it) = (0, 0);
+        let mut low_dry_cells = 0;
         for sample in 0..SAMPLE_COUNT {
-            let solid_elevation_m = sample * STEP_M + LOWEST_M;
+            let (solid_m, is_iced) = (solid_elevation_m(sample), sample % ICE_EVERY == 0);
+            let is_sea = sample % SEA_EVERY == 0;
             let sample = sample as usize;
-            let has_sea = solid_elevation_m < 0;
-            *if has_sea {
-                &mut under_sea
-            } else {
-                &mut over_it
-            } += 1;
-            assert_eq!(
-                ground.solid_elevation_m(sample),
-                f32::from(solid_elevation_m)
-            );
-            assert_eq!(ground.elevation_m(sample), solid_elevation_m.max(0));
-            let top = ground.columns().column(sample).stratum(0);
-            assert_eq!(
-                top.material == Some(Material::SALT_WATER),
-                has_sea,
-                "sample {sample}"
-            );
-            let ground_under = ground
-                .columns()
-                .column(sample)
-                .stratum(usize::from(has_sea));
-            assert_eq!(ground_under, limestone(), "sample {sample}");
+            assert_eq!(ground.solid_elevation_m(sample), f32::from(solid_m));
+            let ice_m = if is_iced { ICE_THICKNESS_M as i16 } else { 0 };
+            assert_eq!(ground.elevation_m(sample), solid_m + ice_m);
+            assert_eq!(ground.is_sea(sample), is_sea, "sample {sample}");
+            low_dry_cells += usize::from(solid_m < 0 && !is_sea);
         }
-        assert!(under_sea > 0 && over_it > 0);
+        assert!(low_dry_cells > 0, "no ground under nought is left dry");
     }
 
     #[test]
@@ -348,6 +393,7 @@ mod tests {
             grid,
             RecordedTraits::default(),
             &solid_elevation_m,
+            solid_elevation_m.iter().map(|&m| m < 0).collect(),
             |_| (ColumnState::default(), vec![limestone()]),
         )
         .unwrap();
@@ -370,6 +416,7 @@ mod tests {
                 let (face, row, column) = whole.grid().sample_containing(middle);
                 let source = whole.grid().sample_index(face, row, column);
                 assert_eq!(sampled.elevation_m(sample), whole.elevation_m(source));
+                assert_eq!(sampled.is_sea(sample), whole.is_sea(source));
                 let strata = |ground: &PlanetGround, sample: usize| {
                     ground.columns().column(sample).strata().collect::<Vec<_>>()
                 };
@@ -409,10 +456,10 @@ mod tests {
         let read = PlanetGround::read_at(bytes).unwrap();
         assert_eq!(read.layout(), &other);
         assert_eq!(read.columns(), ground.columns());
-        assert!(
-            (0..SAMPLE_COUNT as usize)
-                .all(|sample| read.elevation_m(sample) == ground.elevation_m(sample))
-        );
+        assert!((0..SAMPLE_COUNT as usize).all(|sample| {
+            read.elevation_m(sample) == ground.elevation_m(sample)
+                && read.is_sea(sample) == ground.is_sea(sample)
+        }));
         let coarser = GroundLayout::new(CubeGrid::new(1), RecordedTraits::default());
         assert!(ground.with_layout(coarser).is_err());
     }
@@ -421,17 +468,21 @@ mod tests {
     fn heights_and_columns_that_do_not_fit_the_layout_are_refused() {
         let ground = ground();
         let layout = ground.layout().clone();
-        assert!(
+        let cells = SAMPLE_COUNT as usize;
+        let new = |layout: GroundLayout, elevations: usize, sea_cells: usize| {
             PlanetGround::new(
                 header(),
-                layout.clone(),
-                vec![0; 23],
-                ground.columns().clone()
+                layout,
+                vec![0; elevations],
+                vec![false; sea_cells],
+                ground.columns().clone(),
             )
-            .is_err()
-        );
+        };
+        assert!(new(layout.clone(), cells, cells).is_ok());
+        assert!(new(layout.clone(), cells - 1, cells).is_err());
+        assert!(new(layout.clone(), cells, cells - 1).is_err());
         let coarse = GroundLayout::new(CubeGrid::new(1), RecordedTraits::default());
-        assert!(PlanetGround::new(header(), coarse, vec![0; 6], ground.columns().clone()).is_err());
+        assert!(new(coarse, 6, 6).is_err());
         let other_traits = GroundLayout {
             recorded_traits: RecordedTraits {
                 rust: true,
@@ -439,21 +490,14 @@ mod tests {
             },
             ..layout.clone()
         };
-        assert!(
-            PlanetGround::new(
-                header(),
-                other_traits,
-                vec![0; SAMPLE_COUNT as usize],
-                ground.columns().clone()
-            )
-            .is_err()
-        );
+        assert!(new(other_traits, cells, cells).is_err());
         assert!(
             PlanetGround::from_solid_elevations(
                 header(),
                 layout.grid(),
                 RecordedTraits::default(),
                 &[0; 5],
+                vec![false; 5],
                 |_| (ColumnState::default(), Vec::new())
             )
             .is_err()

@@ -41,18 +41,20 @@ impl Block {
     /// Removes the block's cells, keeping the room they took, so one block gathers another's.
     pub fn clear(&mut self) {
         self.surface.elevation_m.clear();
-        self.surface.water_depth_m.clear();
+        self.surface.ice_depth_m.clear();
+        self.surface.is_sea.clear();
         for band in &mut self.bands {
             band.columns.clear();
             band.has_deeper_strata.clear();
         }
     }
 
-    /// Adds the block's next cell: how high its column's top stands in whole metres, its own
-    /// state and its strata from the top down.
+    /// Adds the block's next cell: how high its column's top stands in whole metres, whether
+    /// the sea covers it, its own state and its strata from the top down.
     pub fn push(
         &mut self,
         elevation_m: i16,
+        is_sea: bool,
         state: ColumnState,
         strata: &[Stratum],
     ) -> io::Result<()> {
@@ -62,20 +64,25 @@ impl Block {
             &self.layout,
             &mut self.surface,
             &mut self.bands,
-            elevation_m,
+            (elevation_m, is_sea),
             self.scratch_columns.column(0),
         )
     }
 
     /// Adds the block's next cell from a column held already, numbered by the layout's names
-    /// and recording its traits. Water and ice on top go in the first band, and each stratum
-    /// under them in the band its top's depth under the solid ground falls in, whole.
-    pub fn push_column(&mut self, elevation_m: i16, column: Column<'_>) -> io::Result<()> {
+    /// and recording its traits. Ice on top goes in the first band, and each stratum under it
+    /// in the band its top's depth under the solid ground falls in, whole.
+    pub fn push_column(
+        &mut self,
+        elevation_m: i16,
+        is_sea: bool,
+        column: Column<'_>,
+    ) -> io::Result<()> {
         push_column(
             &self.layout,
             &mut self.surface,
             &mut self.bands,
-            elevation_m,
+            (elevation_m, is_sea),
             column,
         )
     }
@@ -117,7 +124,7 @@ fn push_column(
     layout: &GroundLayout,
     surface: &mut Surface,
     bands: &mut [Band],
-    elevation_m: i16,
+    (elevation_m, is_sea): (i16, bool),
     column: Column<'_>,
 ) -> io::Result<()> {
     if surface.elevation_m.len() == layout.blocks.cells_per_block() {
@@ -130,7 +137,7 @@ fn push_column(
         ));
     }
     let strata = column.strata_range();
-    let ground_start = strata.start + column.water_strata_count();
+    let ground_start = strata.start + column.ice_strata_count();
     let (mut band, mut band_start, mut top_depth_m) = (0, strata.start, 0.0f32);
     for index in ground_start..strata.end {
         let stratum_band = layout.band_of(top_depth_m);
@@ -153,12 +160,10 @@ fn push_column(
         band.has_deeper_strata.push(index < deepest_band);
     }
     surface.elevation_m.push(elevation_m);
-    surface.water_depth_m.push(
-        column
-            .water_depth_m()
-            .round()
-            .clamp(0.0, f32::from(u16::MAX)) as u16,
-    );
+    surface
+        .ice_depth_m
+        .push(column.ice_depth_m().round().clamp(0.0, f32::from(u16::MAX)) as u16);
+    surface.is_sea.push(is_sea);
     Ok(())
 }
 

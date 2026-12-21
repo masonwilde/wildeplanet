@@ -187,8 +187,8 @@ pub struct NameTable {
     material_numbers: Vec<u8>,
     /// The planet's number for each form in [`Form::ALL`], nought for one it does not name.
     form_numbers: Vec<u8>,
-    /// Whether each of the planet's forms is water, liquid or frozen.
-    form_is_water: Vec<bool>,
+    /// Whether each of the planet's forms is ice or snow.
+    form_is_ice: Vec<bool>,
     /// Whether each of the planet's forms is air's.
     form_is_gas: Vec<bool>,
 }
@@ -226,13 +226,13 @@ impl NameTable {
                 .map(|name| Form::from_name(name).is_some_and(is))
                 .collect()
         };
-        let (form_is_water, form_is_gas) = (forms_that(Form::is_water), forms_that(Form::is_gas));
+        let (form_is_ice, form_is_gas) = (forms_that(Form::is_ice), forms_that(Form::is_gas));
         Ok(NameTable {
             materials,
             forms,
             material_numbers,
             form_numbers,
-            form_is_water,
+            form_is_ice,
             form_is_gas,
         })
     }
@@ -273,12 +273,12 @@ impl NameTable {
             .map(String::as_str)
     }
 
-    /// Whether a stored form number is water's, liquid or frozen.
-    pub fn is_water_form(&self, form: u8) -> bool {
-        is_listed(&self.form_is_water, form)
+    /// Whether a stored form number is ice's or snow's.
+    pub fn is_ice_form(&self, form: u8) -> bool {
+        is_listed(&self.form_is_ice, form)
     }
 
-    /// Whether a stored form number is air's: the stratum is empty of rock and water.
+    /// Whether a stored form number is air's: the stratum is empty of rock and ice.
     pub fn is_gas_form(&self, form: u8) -> bool {
         is_listed(&self.form_is_gas, form)
     }
@@ -934,21 +934,20 @@ impl<'a> Column<'a> {
         self.start + index_from_top
     }
 
-    /// How many of the column's strata from its top are water, liquid or frozen, before any
-    /// ground.
-    pub fn water_strata_count(&self) -> usize {
+    /// How many of the column's strata from its top are ice or snow, before any ground.
+    pub fn ice_strata_count(&self) -> usize {
         let columns = self.columns;
         columns.forms[self.start..self.end]
             .iter()
-            .take_while(|&&form| columns.names.is_water_form(form))
+            .take_while(|&&form| columns.names.is_ice_form(form))
             .count()
     }
 
-    /// How deep water and ice stand on top of the column's solid ground, nought where its top is
-    /// ground. Water whose thickness is not known adds nothing.
-    pub fn water_depth_m(&self) -> f32 {
-        let water = self.start..self.start + self.water_strata_count();
-        self.columns.thicknesses_m[water]
+    /// How deep ice and snow lie on top of the column's solid ground, nought where its top is
+    /// ground. Ice whose thickness is not known adds nothing.
+    pub fn ice_depth_m(&self) -> f32 {
+        let ice = self.start..self.start + self.ice_strata_count();
+        self.columns.thicknesses_m[ice]
             .iter()
             .filter(|thickness_m| !thickness_m.is_nan())
             .sum()
@@ -973,10 +972,11 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn sea() -> Stratum {
+    /// An ice sheet as thick as the thickest of Antarctica's are, near enough.
+    pub(crate) fn ice_sheet() -> Stratum {
         Stratum {
-            material: Some(Material::SALT_WATER),
-            form: Some(Form::Liquid),
+            material: Some(Material::ICE),
+            form: Some(Form::Ice),
             thickness_m: Some(3_800.0),
             ..Stratum::default()
         }
@@ -1060,7 +1060,7 @@ pub(crate) mod tests {
                 2 => columns
                     .push(
                         ColumnState::default(),
-                        &[sea(), soil(), folded_limestone(), basement()],
+                        &[ice_sheet(), soil(), folded_limestone(), basement()],
                     )
                     .unwrap(),
                 _ => columns.push(bent(), &most).unwrap(),
@@ -1095,7 +1095,7 @@ pub(crate) mod tests {
         assert_eq!(decoded.column(3).len(), MAX_STRATA);
         assert_eq!(
             decoded.column(2).strata().collect::<Vec<_>>(),
-            [sea(), soil(), folded_limestone(), basement()]
+            [ice_sheet(), soil(), folded_limestone(), basement()]
         );
         assert_eq!(decoded.column(1).state(), bent());
     }
@@ -1106,7 +1106,7 @@ pub(crate) mod tests {
         let decoded = encode_then_decode(&columns, false).unwrap();
         assert_eq!(
             decoded.column(2).strata().collect::<Vec<_>>(),
-            [sea(), soil(), folded_limestone(), basement()]
+            [ice_sheet(), soil(), folded_limestone(), basement()]
         );
         assert_eq!(decoded.column(1).state(), ColumnState::default());
     }
@@ -1273,13 +1273,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn water_on_top_is_told_from_the_ground_under_it() {
+    fn ice_on_top_is_told_from_the_ground_under_it() {
         let columns = columns_of_unlike_lengths();
-        let under_sea = columns.column(2);
-        assert_eq!(under_sea.water_depth_m(), 3_800.0);
-        assert_eq!(under_sea.water_strata_count(), 1);
-        assert_eq!(columns.column(1).water_depth_m(), 0.0);
-        assert_eq!(columns.column(1).water_strata_count(), 0);
+        let under_ice = columns.column(2);
+        assert_eq!(under_ice.ice_depth_m(), 3_800.0);
+        assert_eq!(under_ice.ice_strata_count(), 1);
+        assert_eq!(columns.column(1).ice_depth_m(), 0.0);
+        assert_eq!(columns.column(1).ice_strata_count(), 0);
     }
 
     #[test]

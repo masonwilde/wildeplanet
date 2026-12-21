@@ -130,7 +130,7 @@ impl GroundLayout {
     }
 
     /// How many bands from the first hold a stratum whose top lies less than this deep under
-    /// the solid ground. The first band always does, since water and ice lie in it.
+    /// the solid ground. The first band always does, since ice lies in it.
     pub fn band_count_above(&self, depth_m: f32) -> usize {
         1 + self
             .band_tops_m

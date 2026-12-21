@@ -5,7 +5,7 @@
 //! without breaking a file already written. A setting and an event are stored by their numbers
 //! here, from 1, with nought for not known, so new settings and events are only appended.
 
-/// The kind of rock or water a material is.
+/// The kind of rock or ice a material is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MaterialFamily {
     /// Cooled under the ground, deep or shallow: a dyke's or a sill's rock is here too.
@@ -18,8 +18,10 @@ pub enum MaterialFamily {
     /// Settled out of water or grown by living things.
     ChemicalOrOrganic,
     Metamorphic,
-    Water,
-    /// Air: a stratum empty of rock and water.
+    /// Frozen water lying on the ground: a glacier, an ice sheet, a lasting snowfield. Liquid
+    /// water is no stratum: rivers and lakes are the `water` section's, the sea the sea cells'.
+    Ice,
+    /// Air: a stratum empty of rock and ice.
     Gas,
 }
 
@@ -28,7 +30,7 @@ struct MaterialInfo {
     family: MaterialFamily,
 }
 
-/// What a stratum is made of: a rock, or water. A file numbers its materials in a byte, so
+/// What a stratum is made of: a rock, or ice. A file numbers its materials in a byte, so
 /// the list holds 255 at most.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Material(u16);
@@ -152,10 +154,9 @@ named_list! {
         SandyClay = "sandy clay",
         SiltyClay = "silty clay",
         SoilClay = "soil clay",
-        Liquid = "liquid",
         Ice = "ice",
         Snow = "snow",
-        /// Empty of rock and water: an opening between the stratum over it and the one under.
+        /// Empty of rock and ice: an opening between the stratum over it and the one under.
         Gas = "gas",
     }
 }
@@ -177,9 +178,9 @@ impl Form {
         (Form::Boulders.index()..=Form::MixedSizes.index()).contains(&self.index())
     }
 
-    /// Whether the form is water's, liquid or frozen.
-    pub fn is_water(self) -> bool {
-        matches!(self, Form::Liquid | Form::Ice | Form::Snow)
+    /// Whether the form is frozen water's, ice or snow.
+    pub fn is_ice(self) -> bool {
+        matches!(self, Form::Ice | Form::Snow)
     }
 
     /// Whether a stratum of the form is air: empty space inside a column, known to be empty.
@@ -242,7 +243,10 @@ mod tests {
         );
         assert_eq!(Material::from_name("unobtainium"), None);
         assert_eq!(Material::GRANITE.name(), "granite");
-        assert_eq!(Material::FRESH_WATER.family(), MaterialFamily::Water);
+        assert_eq!(Material::ICE.family(), MaterialFamily::Ice);
+        assert_eq!(Material::from_name("salt water"), None);
+        assert_eq!(Material::from_name("fresh water"), None);
+        assert_eq!(Form::from_name("liquid"), None);
     }
 
     #[test]
@@ -293,8 +297,7 @@ mod tests {
             "eclogite",
             "serpentinite",
             "hornfels",
-            "salt water",
-            "fresh water",
+            "ice",
         ];
         for name in common {
             assert!(Material::from_name(name).is_some(), "{name} is gone");
@@ -331,7 +334,7 @@ mod tests {
             let families = [
                 form.is_soil(),
                 form.is_loose(),
-                form.is_water(),
+                form.is_ice(),
                 form.is_gas(),
             ]
             .into_iter()
@@ -339,7 +342,7 @@ mod tests {
             .count();
             assert_eq!(families, usize::from(form != Form::Solid), "{form:?}");
         }
-        assert!(Form::Loam.is_soil() && Form::Gravel.is_loose() && Form::Ice.is_water());
+        assert!(Form::Loam.is_soil() && Form::Gravel.is_loose() && Form::Snow.is_ice());
         assert!(Form::Gas.is_gas());
         assert_eq!(Form::ALL.iter().filter(|form| form.is_soil()).count(), 12);
     }
