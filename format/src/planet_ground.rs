@@ -76,8 +76,8 @@ impl PlanetGround {
         for (sample, &solid_elevation_m) in solid_elevation_m.iter().enumerate() {
             let (state, strata) = column_under(sample);
             columns.push(state, &strata)?;
-            let ice_depth_m = columns.column(sample).ice_depth_m();
-            elevation_m.push(top_elevation_m(solid_elevation_m, ice_depth_m));
+            let whole_ice_depth_m = columns.column(sample).whole_ice_depth_m();
+            elevation_m.push(top_elevation_m(solid_elevation_m, whole_ice_depth_m));
         }
         PlanetGround::new(header, layout, elevation_m, is_sea, columns)
     }
@@ -277,11 +277,12 @@ struct SampledBlock {
     columns: Columns,
 }
 
-/// How high a column's top stands in whole metres: its solid ground's height and the ice on it.
-fn top_elevation_m(solid_elevation_m: i16, ice_depth_m: f32) -> i16 {
-    (f32::from(solid_elevation_m) + ice_depth_m)
-        .round()
-        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+/// How high a column's top stands in whole metres: its solid ground's height and the whole
+/// metres of ice the surface stores for it, so that the top less that ice is the solid ground.
+/// A top past what an `i16` holds is held to it, and only there is it not.
+fn top_elevation_m(solid_elevation_m: i16, whole_ice_depth_m: u16) -> i16 {
+    let top_m = i32::from(solid_elevation_m) + i32::from(whole_ice_depth_m);
+    top_m.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
 }
 
 #[cfg(test)]
@@ -369,6 +370,32 @@ mod tests {
             low_dry_cells += usize::from(solid_m < 0 && !is_sea);
         }
         assert!(low_dry_cells > 0, "no ground under nought is left dry");
+    }
+
+    #[test]
+    fn a_top_less_its_whole_metres_of_ice_is_the_solid_ground_where_the_ice_ends_on_a_half() {
+        const SOLID_UNDER_NOUGHT_M: i16 = -500;
+        const ICE_ENDING_ON_A_HALF_M: f32 = 10.5;
+        let ice = Stratum {
+            thickness_m: Some(ICE_ENDING_ON_A_HALF_M),
+            ..glacier()
+        };
+        let ground = PlanetGround::from_solid_elevations(
+            header(),
+            CubeGrid::new(2),
+            RecordedTraits::default(),
+            &[SOLID_UNDER_NOUGHT_M; SAMPLE_COUNT as usize],
+            vec![false; SAMPLE_COUNT as usize],
+            |_| (ColumnState::default(), vec![ice, limestone()]),
+        )
+        .unwrap();
+
+        let whole_ice_depth_m = ground.columns().column(0).whole_ice_depth_m();
+
+        assert_eq!(
+            i32::from(ground.elevation_m(0)) - i32::from(whole_ice_depth_m),
+            i32::from(SOLID_UNDER_NOUGHT_M)
+        );
     }
 
     #[test]

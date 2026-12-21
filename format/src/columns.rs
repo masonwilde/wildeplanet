@@ -953,6 +953,13 @@ impl<'a> Column<'a> {
             .sum()
     }
 
+    /// [`ice_depth_m`](Self::ice_depth_m) to the nearest whole metre a `u16` holds, as a
+    /// block's surface stores it. A column's stored top is its solid ground plus this, so
+    /// that the top less this is the solid ground again.
+    pub fn whole_ice_depth_m(&self) -> u16 {
+        self.ice_depth_m().round().clamp(0.0, f32::from(u16::MAX)) as u16
+    }
+
     /// The columns this is one of.
     pub(crate) fn owner(&self) -> &'a Columns {
         self.columns

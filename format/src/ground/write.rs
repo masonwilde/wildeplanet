@@ -160,9 +160,7 @@ fn push_column(
         band.has_deeper_strata.push(index < deepest_band);
     }
     surface.elevation_m.push(elevation_m);
-    surface
-        .ice_depth_m
-        .push(column.ice_depth_m().round().clamp(0.0, f32::from(u16::MAX)) as u16);
+    surface.ice_depth_m.push(column.whole_ice_depth_m());
     surface.is_sea.push(is_sea);
     Ok(())
 }

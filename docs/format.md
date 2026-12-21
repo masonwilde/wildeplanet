@@ -130,7 +130,10 @@ section's start plus the file lengths of the pieces before it.
   not the values at its middle. The test planet writes the middle's.
 - Solid elevation is `elevation_m` − `ice_depth_m` (`Surface::solid_elevation_m`, `i32`).
 - The writer works out `ice_depth_m` from the column's top ice strata, rounded and held to
-  0 ..= 65,535. The strata hold the true depth.
+  0 ..= 65,535 (`Column::whole_ice_depth_m`). The strata hold the true depth.
+- `PlanetGround::from_solid_elevations` stores a column's top as its solid elevation plus
+  that whole `ice_depth_m`, so the solid elevation reads back exactly. Only a top past what
+  an `i16` holds is held to it and does not. A writer that pushes cells itself gives the top.
 - The sea is the cells marked sea (The sea, below).
 
 **A band piece**, for a block of N cells holding S strata in the band:
@@ -956,7 +959,7 @@ another writer made is read as stored.
 
 `Column`: `.len()`, `.is_empty()`, `.strata_range()`, `.state()`, `.stratum(index_from_top)`,
 `.strata()`, `.material_name(index_from_top)`, `.form_name(index_from_top)`,
-`.ice_strata_count()`, `.ice_depth_m()`. `.stratum` and the name calls panic for an index
+`.ice_strata_count()`, `.ice_depth_m()`, `.whole_ice_depth_m()`. `.stratum` and the name calls panic for an index
 past the column's strata.
 
 ### `material`
