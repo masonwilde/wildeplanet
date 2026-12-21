@@ -5,7 +5,9 @@ use wildeplanet_format::columns::{Column, RecordedTraits, Stratum, Traits};
 use wildeplanet_format::cube::{CubeGrid, Face};
 use wildeplanet_format::drains_to;
 use wildeplanet_format::field::Field;
-use wildeplanet_format::landforms::{CLIFF, Landforms};
+use wildeplanet_format::landforms::{
+    CLIFF, LandformLine, LandformPoint, Landforms, RIDGE, VALLEY_FLOOR,
+};
 use wildeplanet_format::planet_ground::{PlanetGround, SEA_LEVEL_M};
 use wildeplanet_format::water::Water;
 
@@ -31,23 +33,52 @@ pub struct Globe {
     /// two points that follow one another along a reach, then one line for each side of each
     /// body's outline.
     pub watercourse_line_ends: Vec<f32>,
-    /// The planet's cliffs as lines to draw, their ends numbered as the watercourses' are,
-    /// [`LINES_PER_SEGMENT`] lines along the curve between every two points of a line, each end
-    /// at the cliff's top with [`CLIFF_FLOW`] for its flow.
-    pub cliff_line_ends: Vec<f32>,
+    /// The planet's landforms as lines to draw, one list for each of [`DRAWN_LANDFORMS`] in
+    /// order, their ends numbered as the watercourses' are, [`LINES_PER_SEGMENT`] lines along
+    /// the curve between every two points of a line, each end at the height and with the flow
+    /// its kind's [`DrawnLandform`] says.
+    pub landform_line_ends: Vec<Vec<f32>>,
 }
 
 /// The numbers a line's end takes: its direction, its height in metres and its flow in cubic
-/// metres a second. The height is a reach's bed, a body's water or a cliff's top, and the
-/// flow of a line of a body's outline is [`OUTLINE_FLOW`] and of a cliff [`CLIFF_FLOW`].
+/// metres a second. The height is a reach's bed, a body's water or a landform's top or foot,
+/// and the flow of a line of a body's outline is [`OUTLINE_FLOW`] and of a landform its kind's
+/// [`DrawnLandform::flow`].
 pub const WATERCOURSE_LINE_END_NUMBERS: usize = 5;
 
 /// What the end of a line of a body's outline has for its flow, which no reach has, so the
 /// page tells the two apart.
 pub const OUTLINE_FLOW: f32 = -1.0;
 
-/// What the end of a cliff's line has for its flow, which no reach or outline has.
-pub const CLIFF_FLOW: f32 = -2.0;
+/// A kind of landform the page draws.
+pub struct DrawnLandform {
+    pub kind: &'static str,
+    /// What its lines' ends have for their flow, which no reach, outline or other kind has, so
+    /// the page tells them apart.
+    pub flow: f32,
+    /// Whether its line is drawn at its top, or else at its foot.
+    pub is_drawn_at_top: bool,
+}
+
+/// The kinds of landform the page draws, in the order it is given them. A cliff and a ridge
+/// are drawn along their tops, a valley floor along its floor.
+pub const DRAWN_LANDFORMS: [DrawnLandform; 3] = [
+    DrawnLandform {
+        kind: CLIFF,
+        flow: -2.0,
+        is_drawn_at_top: true,
+    },
+    DrawnLandform {
+        kind: RIDGE,
+        flow: -3.0,
+        is_drawn_at_top: true,
+    },
+    DrawnLandform {
+        kind: VALLEY_FLOOR,
+        flow: -4.0,
+        is_drawn_at_top: false,
+    },
+];
 
 /// How many straight lines a reach's curve between two points is drawn as.
 pub const LINES_PER_SEGMENT: u32 = 4;
@@ -85,36 +116,17 @@ impl Globe {
         self
     }
 
-    /// The globe with the planet's cliffs drawn on it, which must be landforms
-    /// `Landforms::validate` takes. Lines of other kinds are left out.
+    /// The globe with the planet's landforms of the kinds in [`DRAWN_LANDFORMS`] drawn on it,
+    /// which must be landforms `Landforms::validate` takes. Lines of other kinds are left out.
     pub fn with_landforms(mut self, landforms: &Landforms) -> Globe {
-        let mut ends = Vec::new();
-        let cliff = landforms.kind_number(CLIFF);
-        for line in landforms
-            .lines
+        self.landform_line_ends = DRAWN_LANDFORMS
             .iter()
-            .filter(|line| Some(line.kind) == cliff)
-        {
-            let curve = line.curve();
-            for segment in 0..curve.segment_count() {
-                let next = (segment + 1) % line.points.len();
-                let (from_m, to_m) = (
-                    line.points[segment].top_elevation_m,
-                    line.points[next].top_elevation_m,
-                );
-                for drawn in 0..LINES_PER_SEGMENT {
-                    for end in [drawn, drawn + 1] {
-                        let share = end as f32 / LINES_PER_SEGMENT as f32;
-                        let [x, y, z] = curve
-                            .place_at(segment, f64::from(share))
-                            .as_vec3()
-                            .to_array();
-                        ends.extend([x, y, z, from_m + (to_m - from_m) * share, CLIFF_FLOW]);
-                    }
-                }
-            }
-        }
-        self.cliff_line_ends = ends;
+            .map(|drawn| {
+                let kind = landforms.kind_number(drawn.kind);
+                let lines = landforms.lines.iter().filter(|line| Some(line.kind) == kind);
+                lines.flat_map(|line| landform_line_ends(line, drawn)).collect()
+            })
+            .collect();
         self
     }
 
@@ -149,9 +161,38 @@ impl Globe {
                 .collect(),
             layers,
             watercourse_line_ends: Vec::new(),
-            cliff_line_ends: Vec::new(),
+            landform_line_ends: DRAWN_LANDFORMS.iter().map(|_| Vec::new()).collect(),
         }
     }
+}
+
+/// The ends of the lines a landform line is drawn as, at the height and with the flow its kind
+/// is drawn with.
+fn landform_line_ends(line: &LandformLine, drawn: &DrawnLandform) -> Vec<f32> {
+    let height_m = |point: &LandformPoint| {
+        if drawn.is_drawn_at_top {
+            point.top_elevation_m
+        } else {
+            point.foot_elevation_m
+        }
+    };
+    let curve = line.curve();
+    let mut ends = Vec::new();
+    for segment in 0..curve.segment_count() {
+        let next = (segment + 1) % line.points.len();
+        let (from_m, to_m) = (height_m(&line.points[segment]), height_m(&line.points[next]));
+        for drawn_line in 0..LINES_PER_SEGMENT {
+            for end in [drawn_line, drawn_line + 1] {
+                let share = end as f32 / LINES_PER_SEGMENT as f32;
+                let [x, y, z] = curve
+                    .place_at(segment, f64::from(share))
+                    .as_vec3()
+                    .to_array();
+                ends.extend([x, y, z, from_m + (to_m - from_m) * share, drawn.flow]);
+            }
+        }
+    }
+    ends
 }
 
 /// How high a sample's top stands, the sea's where the sea covers ground under it.
@@ -317,7 +358,7 @@ fn field_layer(field: &Field, grid: CubeGrid) -> Option<Layer> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashSet};
     use std::io::Cursor;
 
     use wildeplanet_format::orbit::Orbit;
@@ -470,33 +511,46 @@ mod tests {
     }
 
     #[test]
-    fn a_cliff_is_drawn_at_its_top_told_apart_from_water_and_another_kind_is_not_drawn() {
-        use wildeplanet_format::landforms::{LandformLine, LandformPoint};
+    fn each_drawn_kind_is_drawn_at_its_height_told_apart_and_another_kind_is_not_drawn() {
         const TOP_M: f32 = 900.0;
-        let ground = earth_planet("cliff", CubeGrid::new(8));
+        const FOOT_M: f32 = 100.0;
+        let ground = earth_planet("landforms", CubeGrid::new(8));
         let point = |y: f32| LandformPoint {
             direction: [1.0, y, 0.0],
             top_elevation_m: TOP_M,
-            foot_elevation_m: 0.0,
+            foot_elevation_m: FOOT_M,
         };
         let line = |kind: u8| LandformLine {
             kind,
             is_closed: false,
             points: vec![point(0.0), point(0.1)],
         };
+        let mut kinds = vec!["terrace edge".to_owned()];
+        kinds.extend(DRAWN_LANDFORMS.iter().map(|drawn| drawn.kind.to_owned()));
         let landforms = Landforms {
-            kinds: vec!["terrace edge".to_owned(), CLIFF.to_owned()],
-            lines: vec![line(0), line(1)],
+            lines: (0..kinds.len() as u8).map(line).collect(),
+            kinds,
         };
-        let ends = Globe::new(&ground, &[], 8)
+        let drawn_ends = Globe::new(&ground, &[], 8)
             .with_landforms(&landforms)
-            .cliff_line_ends;
-        let ends: Vec<&[f32]> = ends.chunks(WATERCOURSE_LINE_END_NUMBERS).collect();
-        let ends_of_one_segment = 2 * LINES_PER_SEGMENT as usize;
-        assert_eq!(ends.len(), ends_of_one_segment);
-        for end in ends {
-            assert_eq!(end[3..], [TOP_M, CLIFF_FLOW]);
+            .landform_line_ends;
+        assert_eq!(drawn_ends.len(), DRAWN_LANDFORMS.len());
+        for (drawn, ends) in DRAWN_LANDFORMS.iter().zip(drawn_ends) {
+            let ends: Vec<&[f32]> = ends.chunks(WATERCOURSE_LINE_END_NUMBERS).collect();
+            let ends_of_one_segment = 2 * LINES_PER_SEGMENT as usize;
+            assert_eq!(ends.len(), ends_of_one_segment, "{}", drawn.kind);
+            let height_m = if drawn.is_drawn_at_top { TOP_M } else { FOOT_M };
+            for end in ends {
+                assert_eq!(end[3..], [height_m, drawn.flow]);
+            }
         }
+        let flows: HashSet<i32> = DRAWN_LANDFORMS
+            .iter()
+            .map(|drawn| drawn.flow as i32)
+            .chain([OUTLINE_FLOW as i32])
+            .collect();
+        assert_eq!(flows.len(), DRAWN_LANDFORMS.len() + 1);
+        assert!(flows.iter().all(|&flow| flow < 0));
     }
 
     #[test]

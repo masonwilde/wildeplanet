@@ -3,8 +3,8 @@
 //! The page holds a list of what it was given, as JSON, and the numbers themselves, deflated
 //! and written as base64: the solid ground's corner heights and then the surface's, each an
 //! `i16` in little-endian order, a byte a cell saying where the sea lies, a byte a cell for
-//! every layer in the list's order, and the watercourse lines' ends then the cliffs', each five
-//! `f32`.
+//! every layer in the list's order, and the watercourse lines' ends then each drawn landform
+//! kind's in the list's order, each five `f32`.
 
 use std::io::{self, Write};
 
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use wildeplanet_format::cube::Face;
 use wildeplanet_format::planet::Header;
 
-use crate::globe::{Globe, WATERCOURSE_LINE_END_NUMBERS};
+use crate::globe::{DRAWN_LANDFORMS, Globe, WATERCOURSE_LINE_END_NUMBERS};
 use crate::layer::{Layer, Scale};
 
 const TEMPLATE: &str = include_str!("globe_page.html");
@@ -63,7 +63,14 @@ fn list(header: &Header, globe: &Globe) -> Value {
         "layers": globe.layers.iter().map(layer_entry).collect::<Vec<_>>(),
         "watercourse_line_end_count":
             globe.watercourse_line_ends.len() / WATERCOURSE_LINE_END_NUMBERS,
-        "cliff_line_end_count": globe.cliff_line_ends.len() / WATERCOURSE_LINE_END_NUMBERS,
+        "landforms": DRAWN_LANDFORMS
+            .iter()
+            .zip(&globe.landform_line_ends)
+            .map(|(drawn, ends)| json!({
+                "kind": drawn.kind,
+                "line_end_count": ends.len() / WATERCOURSE_LINE_END_NUMBERS,
+            }))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -83,7 +90,7 @@ fn numbers(globe: &Globe) -> Vec<u8> {
         globe
             .watercourse_line_ends
             .iter()
-            .chain(&globe.cliff_line_ends)
+            .chain(globe.landform_line_ends.iter().flatten())
             .flat_map(|number| number.to_le_bytes()),
     );
     numbers

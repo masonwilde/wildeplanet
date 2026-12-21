@@ -84,7 +84,7 @@
   </label>
   <label class="box"><input id="water" type="checkbox" checked> Water</label>
   <label class="box" id="watercourses-label"><input id="watercourses" type="checkbox" checked> Rivers and lakes</label>
-  <label class="box" id="cliffs-label"><input id="cliffs" type="checkbox" checked> Cliffs</label>
+  <div id="landform-boxes"></div>
   <div id="legend"></div>
   <p id="help">Drag to spin. Scroll to zoom.</p>
   <p id="problem" hidden></p>
@@ -193,6 +193,12 @@ void main() {
   colour = vec4(base * lit, 1.0);
 }`;
 
+// Each kind of landform the page draws: its box's words and the name `#<hash>=0` hides it by.
+const LANDFORM_BOXES = {
+  'cliff': { label: 'Cliffs', hash: 'cliffs' },
+  'ridge': { label: 'Ridges', hash: 'ridges' },
+  'valley floor': { label: 'Valley floors', hash: 'valleys' },
+};
 const RIVER_END_NUMBERS = 5;
 const RIVER_END_BYTES = RIVER_END_NUMBERS * 4;
 
@@ -209,15 +215,14 @@ uniform mat3 spin;
 uniform mat4 view_projection;
 
 out float strength;
-out float is_outline;
-out float is_cliff;
+out float drawn_kind;
 out float ahead_of_horizon;
 
 void main() {
   vec3 place = spin * (normalize(direction) * (1.0 + bed_m * raise_per_m));
-  // A line of a body's outline has a flow of -1, a cliff's -2, a reach's its own flow.
-  is_cliff = float(flow < -1.5);
-  is_outline = float(flow < 0.0 && flow >= -1.5);
+  // A reach's flow is its own; a body's outline has a flow of -1, a cliff -2, a ridge -3 and a
+  // valley floor -4, which the fragments are told as 1 to 4 and a reach as nought.
+  drawn_kind = max(-flow, 0.0);
   strength = sqrt(max(flow, 0.0) / max(greatest_flow, 1e-6));
   ahead_of_horizon = place.z - horizon;
   gl_Position = view_projection * vec4(place, 1.0);
@@ -227,8 +232,7 @@ const RIVER_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 
 in float strength;
-in float is_outline;
-in float is_cliff;
+in float drawn_kind;
 in float ahead_of_horizon;
 out vec4 colour;
 
@@ -236,11 +240,18 @@ const vec3 STREAM = vec3(0.30, 0.62, 1.00);
 const vec3 GREAT_RIVER = vec3(0.90, 0.97, 1.00);
 const vec3 OUTLINE = vec3(0.20, 0.95, 0.80);
 const vec3 CLIFF = vec3(1.00, 0.45, 0.10);
+const vec3 RIDGE = vec3(1.00, 0.92, 0.35);
+const vec3 VALLEY_FLOOR = vec3(0.78, 0.45, 1.00);
 
 void main() {
   if (ahead_of_horizon < 0.0) discard;
-  vec3 water = is_outline > 0.5 ? OUTLINE : mix(STREAM, GREAT_RIVER, strength);
-  colour = vec4(is_cliff > 0.5 ? CLIFF : water, 1.0);
+  int kind = int(round(drawn_kind));
+  vec3 drawn = kind == 1 ? OUTLINE
+    : kind == 2 ? CLIFF
+    : kind == 3 ? RIDGE
+    : kind == 4 ? VALLEY_FLOOR
+    : mix(STREAM, GREAT_RIVER, strength);
+  colour = vec4(drawn, 1.0);
 }`;
 
 const list = JSON.parse(document.getElementById('list').textContent);
@@ -486,12 +497,17 @@ async function main() {
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
   gl.enable(gl.DEPTH_TEST);
 
-  // The rivers, then the cliffs: a line for every two ends, each end its direction, its
-  // height and its flow, a cliff's flow -2.
+  // The rivers, then each kind of landform the list names in its order: a line for every two
+  // ends, each end its direction, its height and its flow, a landform's its kind's below nought.
   const riverEndCount = list.watercourse_line_end_count;
-  const cliffEndCount = list.cliff_line_end_count;
   const riversStart = layersStart + list.layers.length * cellCount;
-  const lineEndCount = riverEndCount + cliffEndCount;
+  let landformStart = riverEndCount;
+  const landforms = list.landforms.map(landform => {
+    const drawn = { ...landform, ...LANDFORM_BOXES[landform.kind], start: landformStart, isShown: true };
+    landformStart += landform.line_end_count;
+    return drawn;
+  });
+  const lineEndCount = landformStart;
   const riverEnds = new Float32Array(
     numbers.slice(riversStart, riversStart + lineEndCount * RIVER_END_BYTES).buffer);
   let greatestFlow = 0;
@@ -512,7 +528,7 @@ async function main() {
 
   const view = {
     yaw: 0, pitch: 0, gap: FIRST_GAP, raise: 1,
-    isWaterShown: true, areRiversShown: true, areCliffsShown: true,
+    isWaterShown: true, areRiversShown: true,
   };
   let isDrawAsked = false;
 
@@ -547,8 +563,8 @@ async function main() {
       gl.drawElements(gl.TRIANGLES, triangles.length, gl.UNSIGNED_INT, 0);
     });
     const areRiversDrawn = view.areRiversShown && riverEndCount > 0;
-    const areCliffsDrawn = view.areCliffsShown && cliffEndCount > 0;
-    if (areRiversDrawn || areCliffsDrawn) {
+    const landformsDrawn = landforms.filter(landform => landform.isShown && landform.line_end_count > 0);
+    if (areRiversDrawn || landformsDrawn.length > 0) {
       // Drawn over the ground, which a bed lies under, and only on the side that faces us.
       gl.useProgram(riversDrawn);
       gl.bindVertexArray(rivers);
@@ -559,7 +575,9 @@ async function main() {
       gl.uniformMatrix3fv(riverUniform('spin'), false, spin);
       gl.uniformMatrix4fv(riverUniform('view_projection'), false, viewProjection);
       if (areRiversDrawn) gl.drawArrays(gl.LINES, 0, riverEndCount);
-      if (areCliffsDrawn) gl.drawArrays(gl.LINES, riverEndCount, cliffEndCount);
+      for (const landform of landformsDrawn) {
+        gl.drawArrays(gl.LINES, landform.start, landform.line_end_count);
+      }
       gl.enable(gl.DEPTH_TEST);
     }
   }
@@ -612,12 +630,20 @@ async function main() {
     askDraw();
   });
 
-  const cliffsBox = document.getElementById('cliffs');
-  document.getElementById('cliffs-label').hidden = cliffEndCount === 0;
-  cliffsBox.addEventListener('change', () => {
-    view.areCliffsShown = cliffsBox.checked;
-    askDraw();
-  });
+  for (const landform of landforms) {
+    if (landform.line_end_count === 0) continue;
+    const box = element('input', '', '');
+    box.type = 'checkbox';
+    box.checked = true;
+    box.addEventListener('change', () => {
+      landform.isShown = box.checked;
+      askDraw();
+    });
+    const label = element('label', 'box', '');
+    label.append(box, ` ${landform.label}`);
+    document.getElementById('landform-boxes').append(label);
+    landform.box = box;
+  }
 
   const waterBox = document.getElementById('water');
   waterBox.addEventListener('change', () => {
@@ -665,9 +691,11 @@ async function main() {
   if (asked.has('raise')) raise.value = asked.get('raise');
   if (asked.get('water') === '0') waterBox.checked = false;
   if (asked.get('watercourses') === '0') riversBox.checked = false;
-  if (asked.get('cliffs') === '0') cliffsBox.checked = false;
+  for (const landform of landforms) {
+    if (landform.box && asked.get(landform.hash) === '0') landform.box.checked = false;
+    landform.isShown = landform.box ? landform.box.checked : false;
+  }
   view.areRiversShown = riversBox.checked;
-  view.areCliffsShown = cliffsBox.checked;
   view.isWaterShown = waterBox.checked;
   sayRaise();
   show(layers[Number(chooser.value)]);
