@@ -40,11 +40,20 @@ of any width is shown. Every block is still inflated once.
   | `cliff` | Cliffs, `#cliffs=0` | its top | orange |
   | `ridge` | Ridges, `#ridges=0` | its top | yellow |
   | `valley floor` | Valley floors, `#valleys=0` | its foot | violet |
+- **Point landforms** (`DRAWN_POINT_LANDFORMS`), a checkbox for each kind the planet's
+  `point landforms` section has points of. Each point a square dot 7 screen pixels wide
+  (`DOT_PX`) at its elevation, over the ground and the lines on the side facing the viewer.
+  Points of other kinds are not drawn.
+
+  | Kind | Box | Colour |
+  |---|---|---|
+  | `summit` | Summits, `#summits=0` | red |
+  | `pass` | Passes, `#passes=0` | white |
 - **Colour by**: `height`, then every layer the planet knows.
 - The legend gives a measure's least and most on this planet and its unit, or the kinds' names.
   A signed measure's ends are the same distance either side of nought.
 - A cell whose value is not known is grey.
-- `page.html#layer=<name>&raise=<n>&water=0&watercourses=0&cliffs=0&ridges=0&valleys=0&yaw=<rad>&pitch=<rad>&gap=<radii>`
+- `page.html#layer=<name>&raise=<n>&water=0&watercourses=0&cliffs=0&ridges=0&valleys=0&summits=0&passes=0&yaw=<rad>&pitch=<rad>&gap=<radii>`
   opens the page so. `gap` is the viewer's height over the globe in radii.
 
 ### Layers
@@ -75,8 +84,8 @@ most. A layer of kinds names those met, up to 254.
 
 | Element | Holds |
 |---|---|
-| `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `watercourse_line_end_count`, `landforms` (each `kind` and `line_end_count`, in `DRAWN_LANDFORMS`' order), `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
-| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 for sea; a byte a cell for each layer in the list's order; then the water's line ends and after them each landform kind's in the list's order, two to a line, each five `f32` little-endian: direction, height in metres (a reach's bed, a body's water, a landform's top or foot), flow in m³/s, −1 (`OUTLINE_FLOW`) for a line of a body's outline, −2 for a cliff, −3 for a ridge, −4 for a valley floor |
+| `script#list`, JSON | `name`, `radius_m`, `cells_per_side`, `faces` (each `normal`, `column_axis`, `row_axis` from `Face`), `watercourse_line_end_count`, `landforms` (each `kind`, `end_count` and `is_point`, in `DRAWN_LANDFORMS`' order then `DRAWN_POINT_LANDFORMS`'), `layers` (each `name` and either `unit`, `least`, `most`, `is_signed` or `kinds`) |
+| `script#numbers`, base64 of zlib | solid corner heights then surface corner heights, `i16` little-endian, `6 × (cells + 1)²` each; a byte a cell, 1 for sea; a byte a cell for each layer in the list's order; then the water's line ends and after them each landform kind's in the list's order, two to a line or one to a point landform's dot, each five `f32` little-endian: direction, height in metres (a reach's bed, a body's water, a landform's top or foot, a point landform's elevation), flow in m³/s, −1 (`OUTLINE_FLOW`) for a line of a body's outline, −2 for a cliff, −3 for a ridge, −4 for a valley floor, −5 for a summit, −6 for a pass |
 
 Cells are in grid order. Corners are face by face, row by row, `cells + 1` to a row.
 

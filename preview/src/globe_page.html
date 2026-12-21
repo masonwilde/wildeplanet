@@ -198,7 +198,11 @@ const LANDFORM_BOXES = {
   'cliff': { label: 'Cliffs', hash: 'cliffs' },
   'ridge': { label: 'Ridges', hash: 'ridges' },
   'valley floor': { label: 'Valley floors', hash: 'valleys' },
+  'summit': { label: 'Summits', hash: 'summits' },
+  'pass': { label: 'Passes', hash: 'passes' },
 };
+// How wide a point landform's dot is drawn, in the screen's pixels.
+const DOT_PX = 7;
 const RIVER_END_NUMBERS = 5;
 const RIVER_END_BYTES = RIVER_END_NUMBERS * 4;
 
@@ -211,6 +215,7 @@ in float flow;
 uniform float raise_per_m;
 uniform float greatest_flow;
 uniform float horizon;
+uniform float dot_size;
 uniform mat3 spin;
 uniform mat4 view_projection;
 
@@ -220,12 +225,14 @@ out float ahead_of_horizon;
 
 void main() {
   vec3 place = spin * (normalize(direction) * (1.0 + bed_m * raise_per_m));
-  // A reach's flow is its own; a body's outline has a flow of -1, a cliff -2, a ridge -3 and a
-  // valley floor -4, which the fragments are told as 1 to 4 and a reach as nought.
+  // A reach's flow is its own; a body's outline has a flow of -1, a cliff -2, a ridge -3, a
+  // valley floor -4, a summit -5 and a pass -6, which the fragments are told as 1 to 6 and a
+  // reach as nought.
   drawn_kind = max(-flow, 0.0);
   strength = sqrt(max(flow, 0.0) / max(greatest_flow, 1e-6));
   ahead_of_horizon = place.z - horizon;
   gl_Position = view_projection * vec4(place, 1.0);
+  gl_PointSize = dot_size;
 }`;
 
 const RIVER_FRAGMENT_SHADER = `#version 300 es
@@ -242,6 +249,8 @@ const vec3 OUTLINE = vec3(0.20, 0.95, 0.80);
 const vec3 CLIFF = vec3(1.00, 0.45, 0.10);
 const vec3 RIDGE = vec3(1.00, 0.92, 0.35);
 const vec3 VALLEY_FLOOR = vec3(0.78, 0.45, 1.00);
+const vec3 SUMMIT = vec3(1.00, 0.20, 0.25);
+const vec3 PASS = vec3(1.00, 1.00, 1.00);
 
 void main() {
   if (ahead_of_horizon < 0.0) discard;
@@ -250,6 +259,8 @@ void main() {
     : kind == 2 ? CLIFF
     : kind == 3 ? RIDGE
     : kind == 4 ? VALLEY_FLOOR
+    : kind == 5 ? SUMMIT
+    : kind == 6 ? PASS
     : mix(STREAM, GREAT_RIVER, strength);
   colour = vec4(drawn, 1.0);
 }`;
@@ -498,13 +509,14 @@ async function main() {
   gl.enable(gl.DEPTH_TEST);
 
   // The rivers, then each kind of landform the list names in its order: a line for every two
-  // ends, each end its direction, its height and its flow, a landform's its kind's below nought.
+  // ends, or a dot for every end of a point landform, each end its direction, its height and
+  // its flow, a landform's its kind's below nought.
   const riverEndCount = list.watercourse_line_end_count;
   const riversStart = layersStart + list.layers.length * cellCount;
   let landformStart = riverEndCount;
   const landforms = list.landforms.map(landform => {
     const drawn = { ...landform, ...LANDFORM_BOXES[landform.kind], start: landformStart, isShown: true };
-    landformStart += landform.line_end_count;
+    landformStart += landform.end_count;
     return drawn;
   });
   const lineEndCount = landformStart;
@@ -563,7 +575,7 @@ async function main() {
       gl.drawElements(gl.TRIANGLES, triangles.length, gl.UNSIGNED_INT, 0);
     });
     const areRiversDrawn = view.areRiversShown && riverEndCount > 0;
-    const landformsDrawn = landforms.filter(landform => landform.isShown && landform.line_end_count > 0);
+    const landformsDrawn = landforms.filter(landform => landform.isShown && landform.end_count > 0);
     if (areRiversDrawn || landformsDrawn.length > 0) {
       // Drawn over the ground, which a bed lies under, and only on the side that faces us.
       gl.useProgram(riversDrawn);
@@ -572,11 +584,13 @@ async function main() {
       gl.uniform1f(riverUniform('raise_per_m'), raisePer_m);
       gl.uniform1f(riverUniform('greatest_flow'), greatestFlow);
       gl.uniform1f(riverUniform('horizon'), 1 / distance);
+      gl.uniform1f(riverUniform('dot_size'), DOT_PX * devicePixelRatio);
       gl.uniformMatrix3fv(riverUniform('spin'), false, spin);
       gl.uniformMatrix4fv(riverUniform('view_projection'), false, viewProjection);
       if (areRiversDrawn) gl.drawArrays(gl.LINES, 0, riverEndCount);
       for (const landform of landformsDrawn) {
-        gl.drawArrays(gl.LINES, landform.start, landform.line_end_count);
+        const shape = landform.is_point ? gl.POINTS : gl.LINES;
+        gl.drawArrays(shape, landform.start, landform.end_count);
       }
       gl.enable(gl.DEPTH_TEST);
     }
@@ -631,7 +645,7 @@ async function main() {
   });
 
   for (const landform of landforms) {
-    if (landform.line_end_count === 0) continue;
+    if (landform.end_count === 0) continue;
     const box = element('input', '', '');
     box.type = 'checkbox';
     box.checked = true;

@@ -4,7 +4,7 @@
 //! and written as base64: the solid ground's corner heights and then the surface's, each an
 //! `i16` in little-endian order, a byte a cell saying where the sea lies, a byte a cell for
 //! every layer in the list's order, and the watercourse lines' ends then each drawn landform
-//! kind's in the list's order, each five `f32`.
+//! kind's in the list's order, lines' ends and then dots, each five `f32`.
 
 use std::io::{self, Write};
 
@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use wildeplanet_format::cube::Face;
 use wildeplanet_format::planet::Header;
 
-use crate::globe::{DRAWN_LANDFORMS, Globe, WATERCOURSE_LINE_END_NUMBERS};
+use crate::globe::{
+    DRAWN_LANDFORMS, DRAWN_POINT_LANDFORMS, Globe, WATERCOURSE_LINE_END_NUMBERS,
+};
 use crate::layer::{Layer, Scale};
 
 const TEMPLATE: &str = include_str!("globe_page.html");
@@ -63,15 +65,29 @@ fn list(header: &Header, globe: &Globe) -> Value {
         "layers": globe.layers.iter().map(layer_entry).collect::<Vec<_>>(),
         "watercourse_line_end_count":
             globe.watercourse_line_ends.len() / WATERCOURSE_LINE_END_NUMBERS,
-        "landforms": DRAWN_LANDFORMS
-            .iter()
-            .zip(&globe.landform_line_ends)
-            .map(|(drawn, ends)| json!({
-                "kind": drawn.kind,
-                "line_end_count": ends.len() / WATERCOURSE_LINE_END_NUMBERS,
-            }))
-            .collect::<Vec<_>>(),
+        "landforms": landform_entries(globe),
     })
+}
+
+/// Each drawn landform kind, the lines' then the points', with how many ends it has and
+/// whether they are dots or the ends of lines.
+fn landform_entries(globe: &Globe) -> Vec<Value> {
+    let entry = |kind: &str, ends: &Vec<f32>, is_point: bool| {
+        json!({
+            "kind": kind,
+            "end_count": ends.len() / WATERCOURSE_LINE_END_NUMBERS,
+            "is_point": is_point,
+        })
+    };
+    let lines = DRAWN_LANDFORMS
+        .iter()
+        .zip(&globe.landform_line_ends)
+        .map(|(drawn, ends)| entry(drawn.kind, ends, false));
+    let points = DRAWN_POINT_LANDFORMS
+        .iter()
+        .zip(&globe.point_landform_ends)
+        .map(|(drawn, ends)| entry(drawn.kind, ends, true));
+    lines.chain(points).collect()
 }
 
 fn numbers(globe: &Globe) -> Vec<u8> {
@@ -91,6 +107,7 @@ fn numbers(globe: &Globe) -> Vec<u8> {
             .watercourse_line_ends
             .iter()
             .chain(globe.landform_line_ends.iter().flatten())
+            .chain(globe.point_landform_ends.iter().flatten())
             .flat_map(|number| number.to_le_bytes()),
     );
     numbers

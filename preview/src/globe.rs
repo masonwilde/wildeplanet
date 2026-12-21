@@ -9,6 +9,7 @@ use wildeplanet_format::landforms::{
     CLIFF, LandformLine, LandformPoint, Landforms, RIDGE, VALLEY_FLOOR,
 };
 use wildeplanet_format::planet_ground::{PlanetGround, SEA_LEVEL_M};
+use wildeplanet_format::point_landforms::{PASS, PointLandforms, SUMMIT};
 use wildeplanet_format::water::Water;
 
 use crate::layer::Layer;
@@ -38,6 +39,10 @@ pub struct Globe {
     /// the curve between every two points of a line, each end at the height and with the flow
     /// its kind's [`DrawnLandform`] says.
     pub landform_line_ends: Vec<Vec<f32>>,
+    /// The planet's point landforms as dots to draw, one list for each of
+    /// [`DRAWN_POINT_LANDFORMS`] in order, each dot numbered as a line's end is, at its
+    /// elevation and with its kind's [`DrawnPointLandform::flow`].
+    pub point_landform_ends: Vec<Vec<f32>>,
 }
 
 /// The numbers a line's end takes: its direction, its height in metres and its flow in cubic
@@ -77,6 +82,26 @@ pub const DRAWN_LANDFORMS: [DrawnLandform; 3] = [
         kind: VALLEY_FLOOR,
         flow: -4.0,
         is_drawn_at_top: false,
+    },
+];
+
+/// A kind of point landform the page draws, as a dot.
+pub struct DrawnPointLandform {
+    pub kind: &'static str,
+    /// What its dots have for their flow, which no reach, outline, line or other kind has, so
+    /// the page tells them apart.
+    pub flow: f32,
+}
+
+/// The kinds of point landform the page draws, in the order it is given them.
+pub const DRAWN_POINT_LANDFORMS: [DrawnPointLandform; 2] = [
+    DrawnPointLandform {
+        kind: SUMMIT,
+        flow: -5.0,
+    },
+    DrawnPointLandform {
+        kind: PASS,
+        flow: -6.0,
     },
 ];
 
@@ -130,6 +155,25 @@ impl Globe {
         self
     }
 
+    /// The globe with the planet's point landforms of the kinds in [`DRAWN_POINT_LANDFORMS`]
+    /// drawn on it. Points of other kinds are left out.
+    pub fn with_point_landforms(mut self, points: &PointLandforms) -> Globe {
+        self.point_landform_ends = DRAWN_POINT_LANDFORMS
+            .iter()
+            .map(|drawn| {
+                let kind = points.kind_number(drawn.kind);
+                let points = points.points.iter().filter(|point| Some(point.kind) == kind);
+                points
+                    .flat_map(|point| {
+                        let [x, y, z] = point.direction;
+                        [x, y, z, point.elevation_m, drawn.flow]
+                    })
+                    .collect()
+            })
+            .collect();
+        self
+    }
+
     /// A globe of a planet's ground and fields on a grid of `cells_per_side`, or of the
     /// ground's own width where that is less. A layer nothing in the planet knows is left out,
     /// and so is `drains_to`, whose numbers name reaches and bodies and measure nothing.
@@ -162,6 +206,7 @@ impl Globe {
             layers,
             watercourse_line_ends: Vec::new(),
             landform_line_ends: DRAWN_LANDFORMS.iter().map(|_| Vec::new()).collect(),
+            point_landform_ends: DRAWN_POINT_LANDFORMS.iter().map(|_| Vec::new()).collect(),
         }
     }
 }
@@ -364,6 +409,7 @@ mod tests {
     use wildeplanet_format::orbit::Orbit;
     use wildeplanet_format::planet::PlanetReader;
     use wildeplanet_format::planet::SectionKind;
+    use wildeplanet_format::point_landforms::PointLandform;
     use wildeplanet_format::test_planet;
     use wildeplanet_format::water::WaterBody;
 
@@ -544,13 +590,44 @@ mod tests {
                 assert_eq!(end[3..], [height_m, drawn.flow]);
             }
         }
+    }
+
+    #[test]
+    fn every_drawn_landform_kind_has_a_flow_of_its_own_below_any_reachs() {
         let flows: HashSet<i32> = DRAWN_LANDFORMS
             .iter()
             .map(|drawn| drawn.flow as i32)
+            .chain(DRAWN_POINT_LANDFORMS.iter().map(|drawn| drawn.flow as i32))
             .chain([OUTLINE_FLOW as i32])
             .collect();
-        assert_eq!(flows.len(), DRAWN_LANDFORMS.len() + 1);
+        assert_eq!(flows.len(), DRAWN_LANDFORMS.len() + DRAWN_POINT_LANDFORMS.len() + 1);
         assert!(flows.iter().all(|&flow| flow < 0));
+    }
+
+    #[test]
+    fn each_drawn_point_kind_is_a_dot_at_its_elevation_and_another_kind_is_not_drawn() {
+        let ground = earth_planet("points", CubeGrid::new(8));
+        let mut kinds = vec!["vent".to_owned()];
+        kinds.extend(DRAWN_POINT_LANDFORMS.iter().map(|drawn| drawn.kind.to_owned()));
+        let elevation_m = |kind: u8| 1_000.0 * f32::from(kind + 1);
+        let points = PointLandforms {
+            points: (0..kinds.len() as u8)
+                .map(|kind| PointLandform {
+                    kind,
+                    direction: [1.0, 0.0, 0.0],
+                    elevation_m: elevation_m(kind),
+                })
+                .collect(),
+            kinds,
+        };
+        let drawn_ends = Globe::new(&ground, &[], 8)
+            .with_point_landforms(&points)
+            .point_landform_ends;
+        assert_eq!(drawn_ends.len(), DRAWN_POINT_LANDFORMS.len());
+        for (drawn, ends) in DRAWN_POINT_LANDFORMS.iter().zip(drawn_ends) {
+            let kind = points.kind_number(drawn.kind).unwrap();
+            assert_eq!(ends, [1.0, 0.0, 0.0, elevation_m(kind), drawn.flow], "{}", drawn.kind);
+        }
     }
 
     #[test]
