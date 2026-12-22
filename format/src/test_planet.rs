@@ -25,14 +25,14 @@ use std::io::{self, Write};
 
 use glam::DVec3;
 
-pub use self::landforms::landforms;
 use self::climate::Climate;
+pub use self::landforms::landforms;
 use self::province::PROVINCES;
 use self::relief::Layer;
 pub use self::relief::solid_elevation_m;
-pub use self::summits::point_landforms;
 pub use self::river_routing::{RoutedWater, routed_water};
 use self::strain::BROAD_LAYER_COUNT;
+pub use self::summits::point_landforms;
 use crate::biome::{self, Biome};
 use crate::blocks::{BlockId, BlockLayout};
 use crate::columns::{ColumnState, RecordedTraits, Stratum};
@@ -95,8 +95,11 @@ fn stored_axis(axis: DVec3) -> [f32; 3] {
 /// ([`bend`]), and from the top down what the wear left of the rock of the place's province
 /// ([`province`]) with its strain ([`strain`]), before any sea is put over it. Where a biome
 /// grows, the land's, the rock is topped by the soil that wear and that biome leave on it
-/// ([`soil`]), if they leave any. The wear, the bend and the strain are worked out from the
-/// broad ground alone, the same on every grid; how high the column stands is the grid's.
+/// ([`soil`]), if they leave any. The rate of wear, the bend and the strain are worked out
+/// from the broad ground alone, the same on every grid. How high the column stands is the
+/// grid's, and what it has lost is how far that is under the rock's unworn top
+/// ([`relief::unworn_elevation_m`]), so a bed's bottom stands at one height on every grid and
+/// under neighbouring cells, less the soil lying on the column.
 pub fn column(
     direction: DVec3,
     seed: u32,
@@ -112,7 +115,12 @@ pub fn column(
         .iter()
         .map(|layer| layer.slope)
         .sum();
-    let wear = wear::wear(slope.length(), f64::from(solid_m), is_under_sea);
+    let erosion_rate_m_per_my =
+        wear::stored_erosion_rate_m_per_my(slope.length(), f64::from(solid_m), is_under_sea);
+    let eroded_thickness_m = wear::stored_eroded_thickness_m(
+        relief::unworn_elevation_m(direction, seed),
+        f64::from(solid_m),
+    );
     let older_strain = strain::strain(
         direction,
         relief::broad_elevation_m(direction, seed, BROAD_LAYER_COUNT),
@@ -120,18 +128,13 @@ pub fn column(
     );
     let state = ColumnState {
         bend: Some(bend::bend(direction, &layers)),
-        eroded_thickness_m: Some(wear.eroded_thickness_m),
-        erosion_rate_m_per_my: Some(wear.erosion_rate_m_per_my),
+        eroded_thickness_m: Some(eroded_thickness_m),
+        erosion_rate_m_per_my: Some(erosion_rate_m_per_my),
     };
     let province = &PROVINCES[province::province_index(direction, seed)];
-    let rock = province.rock(wear.eroded_thickness_m, older_strain);
-    let soil = biome.and_then(|biome| {
-        soil::soil(
-            rock[0].material,
-            biome,
-            f64::from(wear.erosion_rate_m_per_my),
-        )
-    });
+    let rock = province.rock(eroded_thickness_m, older_strain);
+    let soil = biome
+        .and_then(|biome| soil::soil(rock[0].material, biome, f64::from(erosion_rate_m_per_my)));
     (state, soil.into_iter().chain(rock).collect())
 }
 
@@ -278,7 +281,7 @@ pub fn write(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::io::Cursor;
 
     use super::*;
@@ -461,9 +464,9 @@ mod tests {
         for (_, is_under_sea, state, _) in small_planet_columns() {
             let rate = state.erosion_rate_m_per_my.unwrap();
             if is_under_sea {
-                assert_eq!((rate, state.eroded_thickness_m), (0.0, Some(0.0)));
+                assert_eq!(rate, 0.0);
             } else {
-                assert!(rate > 0.0 && state.eroded_thickness_m.unwrap() > 0.0);
+                assert!(rate > 0.0);
                 (slowest, fastest) = (slowest.min(rate), fastest.max(rate));
             }
         }
@@ -471,6 +474,53 @@ mod tests {
             fastest > 2.0 * slowest,
             "{slowest} to {fastest} m a million years"
         );
+    }
+
+    const FAR_MORE_THAN_THE_STORED_STEP: f64 = 100.0;
+
+    #[test]
+    fn a_beds_bottom_stands_as_far_under_the_unworn_top_under_every_column_that_holds_it() {
+        let grid = CubeGrid::new(32);
+        let mut depths_under_unworn_top_m: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
+        let mut worn_thicknesses_m = BTreeSet::new();
+        for (direction, _, state, strata) in small_planet_columns() {
+            let solid_m = f64::from(solid_elevation_m(direction, SEED, grid));
+            let unworn_m = relief::unworn_elevation_m(direction, SEED);
+            worn_thicknesses_m.insert(state.eroded_thickness_m.unwrap().to_bits());
+            let mut bottom_m = solid_m;
+            for stratum in strata.iter().filter(|stratum| !is_soil(stratum)) {
+                let Some(thickness_m) = stratum.thickness_m else {
+                    break;
+                };
+                bottom_m -= f64::from(thickness_m);
+                let bed = stratum.bed.unwrap().get();
+                let depth_m = unworn_m - bottom_m;
+                let (least_m, most_m) = depths_under_unworn_top_m
+                    .entry(bed)
+                    .or_insert((depth_m, depth_m));
+                (*least_m, *most_m) = (least_m.min(depth_m), most_m.max(depth_m));
+            }
+        }
+        let worn_m = |bits: &u32| f64::from(f32::from_bits(*bits));
+        let least_worn_m = worn_thicknesses_m
+            .iter()
+            .map(worn_m)
+            .fold(f64::INFINITY, f64::min);
+        let most_worn_m = worn_thicknesses_m.iter().map(worn_m).fold(0.0, f64::max);
+        assert!(
+            most_worn_m - least_worn_m
+                > FAR_MORE_THAN_THE_STORED_STEP * wear::STORED_THICKNESS_STEP_M,
+            "columns worn {least_worn_m} m to {most_worn_m} m, so beds hung from the ground would pass"
+        );
+        assert!(depths_under_unworn_top_m.len() > PROVINCES.len());
+        // Each column's worn thickness is rounded to the stored step, half of it either way,
+        // where beds hung from the ground would differ by the columns' worn thicknesses.
+        for (bed, (least_m, most_m)) in depths_under_unworn_top_m {
+            assert!(
+                most_m - least_m <= wear::STORED_THICKNESS_STEP_M,
+                "bed {bed} ends {least_m} m to {most_m} m under the unworn top"
+            );
+        }
     }
 
     #[test]

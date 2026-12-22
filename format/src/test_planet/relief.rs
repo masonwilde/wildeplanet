@@ -51,6 +51,17 @@ pub fn solid_elevation_m(direction: DVec3, seed: u32, grid: CubeGrid) -> i16 {
     rounded_m.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
 }
 
+/// How high the top of the rock stood in a direction before anything was worn off it, in
+/// metres over the sea at nought: the broad ground with every layer of detail at its highest,
+/// the layers no grid carries with them. It is the same for a seed on every grid, and no
+/// grid's ground stands over it by more than the rounding of a height to a whole metre.
+pub(super) fn unworn_elevation_m(direction: DVec3, seed: u32) -> f64 {
+    let broad_m = broad_elevation_m(direction, seed, BROAD_OCTAVES);
+    // Each layer is `NOISE_GAIN` as strong as the one before, without end.
+    let highest_detail_m = layer_strength_m(BROAD_OCTAVES) / (1.0 - NOISE_GAIN);
+    broad_m + highest_detail_m * DETAIL_STRENGTH * roughness(broad_m)
+}
+
 /// How many layers of noise a grid's ground is summed from: every layer that swings over two
 /// of its cells or more, and never fewer than the broad layers. A layer finer than that would
 /// only flicker from cell to cell.

@@ -1,4 +1,5 @@
-//! How fast the test planet's land is wearing and how much it has lost, from how steep it is.
+//! How fast the test planet's land is wearing, from how steep it is, and how much it has lost,
+//! from how far it stands under where its rock's top stood before any wear.
 //!
 //! The rate is Montgomery and Brandon 2002, "Topographic controls on erosion rates in
 //! tectonically active mountain ranges", Earth and Planetary Science Letters 201, equation 1:
@@ -48,13 +49,15 @@ const LIMITING_SLOPE_DEG: f64 = 40.0;
 /// it was fitted to.
 const MAX_FITTED_SLOPE_DEG: f64 = 33.0;
 
-/// How long the land has stood bare, in millions of years. A guess, and the one length of time
-/// the whole planet's wear is counted over.
-const BARE_MY: f64 = 15.0;
+/// The step a rate is rounded to before it is stored, in metres a million years: coarse enough
+/// that neighbouring columns store the same bytes.
+const STORED_RATE_STEP_M_PER_MY: f64 = 1.0;
 
-/// The step a rate is rounded to before it is stored, in metres a million years, and the step
-/// a thickness worn off is: coarse enough that neighbouring columns store the same bytes.
-const STORED_STEP: f64 = 1.0;
+/// The step a thickness worn off is rounded to before it is stored, in metres: the step a
+/// cell's height is stored to, so a bed's surfaces stand where the unworn top puts them to
+/// within half of it. At 0.01 m a planet of 1,024 cells a face is 84.6 MB where at this it is
+/// 64.6 MB (measured).
+pub(super) const STORED_THICKNESS_STEP_M: f64 = 1.0;
 
 /// How fast ground this steep is wearing by its slope alone, in metres a million years.
 fn slope_rate_m_per_my(slope: f64) -> f64 {
@@ -81,27 +84,27 @@ pub(super) fn erosion_rate_m_per_my(slope: f64, height_m: f64) -> f64 {
     slope_rate_m_per_my(slope).max(relief_rate_m_per_my(height_m))
 }
 
-/// How a column's top is wearing, as it is stored.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Wear {
-    pub erosion_rate_m_per_my: f32,
-    pub eroded_thickness_m: f32,
+/// How fast ground this steep and this high is wearing as it is stored: under the sea not at
+/// all, as ground being built up, and on land at [`erosion_rate_m_per_my`].
+pub(super) fn stored_erosion_rate_m_per_my(slope: f64, height_m: f64, is_under_sea: bool) -> f32 {
+    if is_under_sea {
+        return 0.0;
+    }
+    round_to_step(
+        erosion_rate_m_per_my(slope, height_m),
+        STORED_RATE_STEP_M_PER_MY,
+    )
 }
 
-/// The wear of ground this steep and this high: under the sea none, as ground being built up,
-/// and on land [`erosion_rate_m_per_my`] for as long as the land has stood bare.
-pub(super) fn wear(slope: f64, height_m: f64, is_under_sea: bool) -> Wear {
-    if is_under_sea {
-        return Wear {
-            erosion_rate_m_per_my: 0.0,
-            eroded_thickness_m: 0.0,
-        };
-    }
-    let erosion_rate_m_per_my = round_to_step(erosion_rate_m_per_my(slope, height_m), STORED_STEP);
-    Wear {
-        erosion_rate_m_per_my,
-        eroded_thickness_m: round_to_step(f64::from(erosion_rate_m_per_my) * BARE_MY, STORED_STEP),
-    }
+/// How much has been worn off ground that stands this high where its rock's top stood this
+/// high before any wear, as it is stored: how far the ground stands under that top, and
+/// nothing where it stands over it. It is not the rate over a length of time: the rate is
+/// the present's, and this is all that is gone.
+pub(super) fn stored_eroded_thickness_m(unworn_height_m: f64, height_m: f64) -> f32 {
+    round_to_step(
+        (unworn_height_m - height_m).max(0.0),
+        STORED_THICKNESS_STEP_M,
+    )
 }
 
 #[cfg(test)]
@@ -158,20 +161,15 @@ mod tests {
     }
 
     #[test]
-    fn land_has_lost_its_rate_over_the_time_it_stood_bare_and_the_sea_floor_nothing() {
-        let land = wear(0.2, 100.0, false);
-        assert!(land.erosion_rate_m_per_my > 0.0);
-        assert_eq!(
-            f64::from(land.eroded_thickness_m),
-            f64::from(land.erosion_rate_m_per_my) * BARE_MY
-        );
-        let sea_floor = wear(0.2, -100.0, true);
-        assert_eq!(
-            (
-                sea_floor.erosion_rate_m_per_my,
-                sea_floor.eroded_thickness_m
-            ),
-            (0.0, 0.0)
-        );
+    fn the_land_is_wearing_and_the_sea_floor_is_not() {
+        assert!(stored_erosion_rate_m_per_my(0.2, 100.0, false) > 0.0);
+        assert_eq!(stored_erosion_rate_m_per_my(0.2, -100.0, true), 0.0);
+    }
+
+    #[test]
+    fn ground_has_lost_how_far_it_stands_under_its_unworn_top_and_nothing_over_it() {
+        assert_eq!(stored_eroded_thickness_m(350.0, 100.0), 250.0);
+        assert_eq!(stored_eroded_thickness_m(350.0, -40.0), 390.0);
+        assert_eq!(stored_eroded_thickness_m(350.0, 351.0), 0.0);
     }
 }

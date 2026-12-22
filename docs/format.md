@@ -1476,10 +1476,26 @@ included, and nothing is run forward in time. Lengths are the planet's own, by i
 | Value | From | How |
 |---|---|---|
 | `erosion_rate_m_per_my` | the ground's slope and its height | the faster of two laws of Montgomery and Brandon 2002. By slope, equation 1, `E = E0 + K S / (1 − (S / Sc)²)` with `E0` 0.016 mm/yr, the least it reports, its Figure 1's `K` 0.6 mm/yr and `Sc` 40°, `S` the slope's tangent; slopes over 33°, the steepest the figure's points reach, wear as 33°. By height, equation 2, `E = E0 + K R / (1 − (R / Rc)²)` with `E0` 0.01 mm/yr, `K` 0.00025 mm/yr a metre, `Rc` 1,500 m, the relief `R` taken as `VALLEY_DEPTH_FRACTION`, 0.2, of the height over 0 and no more than 0.9 `Rc`. 0 under the sea. Rounded to 1 m/My |
-| `eroded_thickness_m` | the rate | the rate × `BARE_MY`, 15 My, a guess. 0 under the sea. Taken off the top of the beds |
+| `eroded_thickness_m` | the ground's height and its rock's unworn top | how far the ground stands under the unworn top, and 0 where it stands over it. Under the sea too. Rounded to 1 m, as a cell's height is. Taken off the top of the beds |
 | bend | each noise layer's curvature | a thin elastic plate, flat, 25 km thick (a guess), `E` 70 GPa, `ν` 0.25, crust 2,700 and mantle 3,300 kg/m³ (remembered): a layer of wavelength `λ`, two of its lattice steps, sags the plate by `1 / (1 + D k⁴ / (Δρ g))` of a floating column's sinking. The sharper curvature first, its direction the axis. Rounded to 2 figures |
 | the older strain | the first 2 noise layers, the broad ground | `ln(1 + H ρm / (ρm − ρc) / 35 km)` for broad ground `H` over 0. Over 0: shortened up the broad slope, the axis, `folded`. Under 0: stretched up the slope, stored as the amount across an axis lying across the slope, `stretched`. Rounded to 0.01, and `nothing` with no event age where that is 0 |
 
+- **The unworn top** (`relief::unworn_elevation_m`) is where the top of the rock stood before
+  any wear: the broad ground, 5 layers of noise, with every finer layer at its highest, the
+  layers no grid carries with them.
+  - The finer layers together reach 226 m at most (worked out: the sixth layer's 113 m and
+    each after it half the one before), times the detail's strength, 6, times the roughness
+    of the broad ground there. That is 68 m over the broad ground at the sea and 1,355 m
+    over it from 3,000 m up.
+  - It is the same for a seed on every grid, and no grid's ground stands over it by more
+    than the rounding of a height to a whole metre.
+  - So a bed's bottom stands at one height on every grid and under neighbouring cells, to
+    within half a metre, whatever the ground over it does, and a valley cut by the finer
+    layers lays bare the bed under its rim's. The soil lies on top of that, so a bed's surfaces under a column
+    with soil stand the soil's depth lower, 1.15 m at most.
+  - A grid too coarse to carry a finer layer has every column worn by the mean, since its
+    ground is the broad ground alone.
+  - The worn thickness is not the rate over a length of time. The rate is the present's.
 - Each number of an axis is rounded to 1/64, so an axis is of length one to within that.
 - The second derivatives of the noise jump across its lattice planes, and the bend with them.
 - The noise has no valleys, so its slopes are lower than the paper's, which are means of a
@@ -1688,6 +1704,25 @@ face, measured 2026-12-14. 48.8 % of its columns are land.
 - The deepest rock is `folded` under 48.5 % of columns, `stretched` under 49.5 % and
   `nothing` under 2.0 %. The strain cannot pass −0.94 and 0.48, the broad ground's 3,871 m
   either way (worked out).
+
+**Since the worn thickness is the gap under the unworn top** (measured 2026-12-22 on a test
+planet of 1,024 cells a face and a radius of 166,886 m, 48.8 % land). The table's row of land
+worn off and the first point under it are the older rule's, the rate over 15 My.
+
+- Land has lost 13 m at least, 569 m on average and 2,436 m at most. The most a column can
+  lose is twice 1,355 m (worked out), and none loses nothing since the finer layers are never
+  all at their highest.
+- 24 rocks lie at the top of the land. The most is `slate` on 16.1 % of it, then `basalt` on
+  15.2 %, `shale` on 12.4 % and `sandstone` on 12.3 %. `chert` shows on 1.2 %: lowland keeps
+  its top bed now.
+- The file is 64,558,985 bytes where the same planet written at 0.6.0 is 47,010,134. Band 0
+  is 39,006,369 bytes where it was 24,089,750, and band 1 10,371,921 where it was 7,740,255.
+  - A column's worn thickness and its top bed's thickness now differ from its neighbours',
+    which deflate worse than the old rule's steps of 15 m.
+  - Less is worn off on average, so more beds are left: band 0 inflates to 538 MB where it
+    was 489 MB, with the 4 bytes of each stratum's bed, and band 1 to 650 MB where it was
+    440 MB.
+  - With the worn thickness stored to 0.01 m the file is 84,636,743 bytes.
 
 **The climate of that planet**, read with `climate_summary` from the file at 512 cells a face,
 measured 2026-12-14. The ground is 49.3 % land standing 935 m on average.
