@@ -5,6 +5,8 @@
 //! planet, and a place lies in the province whose noise is the highest there. The beds are
 //! lists written here to be believable side by side and no more.
 
+use std::num::NonZeroU32;
+
 use glam::DVec3;
 
 use crate::columns::{Strain, Stratum};
@@ -44,10 +46,15 @@ struct Basement {
 }
 
 pub(super) struct Province {
+    /// From one, and no two provinces' the same: the high half of its beds' numbers.
+    number: u16,
     /// From the top down, before anything was worn off.
     beds: &'static [Bed],
     basement: Basement,
 }
+
+/// The bits of a bed's number that say which of its province's beds it is.
+const BED_BITS: u32 = u16::BITS;
 
 const fn bed(material: Material, thickness_m: f32, age_my: f32, setting: Setting) -> Bed {
     Bed {
@@ -59,12 +66,14 @@ const fn bed(material: Material, thickness_m: f32, age_my: f32, setting: Setting
 }
 
 const fn province(
+    number: u16,
     beds: &'static [Bed],
     material: Material,
     age_my: f32,
     setting: Setting,
 ) -> Province {
     Province {
+        number,
         beds,
         basement: Basement {
             material,
@@ -76,6 +85,7 @@ const fn province(
 
 /// A platform of beds laid in shallow seas over an old granite.
 const PLATFORM: Province = province(
+    1,
     &[
         bed(Material::SANDSTONE, 800.0, 120.0, Setting::Shelf),
         bed(Material::LIMESTONE, 400.0, 200.0, Setting::ShallowSea),
@@ -87,6 +97,7 @@ const PLATFORM: Province = province(
 
 /// Lavas poured out over a rift's older red beds.
 const LAVA_PLAIN: Province = province(
+    2,
     &[
         bed(Material::BASALT, 700.0, 60.0, Setting::Rift),
         bed(Material::TUFF, 150.0, 65.0, Setting::Rift),
@@ -99,6 +110,7 @@ const LAVA_PLAIN: Province = province(
 
 /// An old sea floor's muds, squeezed and cooked into a fold belt.
 const FOLD_BELT: Province = province(
+    3,
     &[
         bed(Material::SLATE, 500.0, 380.0, Setting::DeepSea),
         bed(Material::QUARTZITE, 200.0, 420.0, Setting::Shelf),
@@ -111,6 +123,7 @@ const FOLD_BELT: Province = province(
 
 /// A young chain of volcanoes over the rock scraped up in front of it.
 const VOLCANIC_ARC: Province = province(
+    4,
     &[
         bed(Material::ANDESITE, 600.0, 20.0, Setting::Arc),
         bed(Material::DACITE, 250.0, 35.0, Setting::Arc),
@@ -123,6 +136,7 @@ const VOLCANIC_ARC: Province = province(
 
 /// A basin that sank and filled: muds over coal over an older sea's dolostone.
 const BASIN: Province = province(
+    5,
     &[
         bed(Material::SHALE, 600.0, 90.0, Setting::ShallowSea),
         bed(Material::COAL, 30.0, 300.0, Setting::Land),
@@ -136,6 +150,7 @@ const BASIN: Province = province(
 
 /// A slice of old ocean floor pushed up onto the land.
 const OCEAN_FLOOR: Province = province(
+    6,
     &[
         bed(Material::CHERT, 120.0, 160.0, Setting::DeepSea),
         bed(Material::BASALT, 900.0, 170.0, Setting::Ridge),
@@ -181,6 +196,7 @@ fn rock_stratum(
     age_my: f32,
     setting: Setting,
     older_strain: Strain,
+    bed: NonZeroU32,
 ) -> Stratum {
     let strained_then = strain::event(older_strain);
     let was_there = age_my > BROAD_GROUND_AGE_MY;
@@ -198,17 +214,27 @@ fn rock_stratum(
         }),
         event_age_my: was_strained.then_some(BROAD_GROUND_AGE_MY),
         strain: Some(if was_there { older_strain } else { UNSTRAINED }),
+        bed: Some(bed),
         ..Stratum::default()
     }
 }
 
 impl Province {
+    /// The number of the bed this many down from the province's top before anything was worn
+    /// off, its basement the one after its last bed. No other bed of any province has it.
+    fn bed_number(&self, index_from_top: usize) -> NonZeroU32 {
+        let bed_in_province =
+            u16::try_from(index_from_top + 1).expect("a province's beds in a u16");
+        NonZeroU32::new(u32::from(self.number) << BED_BITS | u32::from(bed_in_province))
+            .expect("a bed counted from one")
+    }
+
     /// The province's rock under ground that has had this much worn off its top, from the top
     /// down: what the wear left of its beds, a bed worn away whole left out, and its basement.
     pub(super) fn rock(&self, eroded_thickness_m: f32, older_strain: Strain) -> Vec<Stratum> {
         let mut still_to_wear_m = eroded_thickness_m;
         let mut rock = Vec::with_capacity(self.beds.len() + 1);
-        for bed in self.beds {
+        for (index_from_top, bed) in self.beds.iter().enumerate() {
             let left_m = (bed.thickness_m - still_to_wear_m).max(0.0);
             still_to_wear_m = (still_to_wear_m - bed.thickness_m).max(0.0);
             if left_m > 0.0 {
@@ -218,6 +244,7 @@ impl Province {
                     bed.age_my,
                     bed.setting,
                     older_strain,
+                    self.bed_number(index_from_top),
                 ));
             }
         }
@@ -227,6 +254,7 @@ impl Province {
             self.basement.age_my,
             self.basement.setting,
             older_strain,
+            self.bed_number(self.beds.len()),
         ));
         rock
     }
@@ -305,6 +333,26 @@ mod tests {
                 (Some(Event::Nothing), None)
             );
         }
+    }
+
+    #[test]
+    fn a_bed_has_one_number_however_much_of_it_is_worn_off_and_no_other_bed_has_it() {
+        let mut numbers = BTreeSet::new();
+        let mut bed_count = 0;
+        for province in &PROVINCES {
+            let whole = province.rock(0.0, FOLDED);
+            let half_the_top_bed_m = province.beds[0].thickness_m / 2.0;
+            let worn = province.rock(half_the_top_bed_m, FOLDED);
+            let top_bed_gone = province.rock(province.beds[0].thickness_m, FOLDED);
+            let beds = |rock: &[Stratum]| -> Vec<_> {
+                rock.iter().map(|stratum| stratum.bed.unwrap()).collect()
+            };
+            assert_eq!(beds(&worn), beds(&whole));
+            assert_eq!(beds(&top_bed_gone), beds(&whole)[1..]);
+            bed_count += whole.len();
+            numbers.extend(beds(&whole));
+        }
+        assert_eq!(numbers.len(), bed_count);
     }
 
     #[test]

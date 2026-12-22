@@ -17,8 +17,8 @@ use crate::deflate::ParallelDeflater;
 pub const MAGIC: [u8; 8] = *b"wplanet\0";
 
 /// The layout this module writes and reads. Version 3 took water out of the ground's strata and
-/// gave each cell a sea bit.
-pub const VERSION: u32 = 3;
+/// gave each cell a sea bit. Version 4 gave each stratum its bed's number.
+pub const VERSION: u32 = 4;
 
 /// What a whole `.wp` file ends with, after where its directory starts.
 const END: [u8; 8] = *b"wplanend";

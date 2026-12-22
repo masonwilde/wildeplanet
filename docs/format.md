@@ -28,7 +28,7 @@ cells.
 | Part | Bytes | Deflated |
 |---|---|---|
 | `MAGIC`, `wplanet\0` | 8 | no |
-| `VERSION`, 3 | `u32` | no |
+| `VERSION`, 4 | `u32` | no |
 | name | text | no |
 | seed | `u32` | no |
 | radius, metres | `u32` | no |
@@ -153,6 +153,7 @@ section's start plus the file lengths of the pieces before it.
 | strain along its axis, `log_shortening_along` | `f32` | stratum | NaN |
 | strain across its axis, `log_shortening_across` | `f32` | stratum | NaN |
 | strain's axis | 3 × `f32` | stratum | 0, 0, 0 |
+| bed, a number | `u32` | stratum | 0 |
 | **band 0 only:** bend along its axis, `curvature_along_per_m`, 1/m | `f32` | cell | NaN |
 | bend across its axis, `curvature_across_per_m`, 1/m | `f32` | cell | NaN |
 | bend's axis | 3 × `f32` | cell | 0, 0, 0 |
@@ -160,7 +161,7 @@ section's start plus the file lengths of the pieces before it.
 | `erosion_rate_m_per_my`, metres a million years | `f32` | cell | NaN |
 
 - Strata lie in cell order, each cell's from the top down.
-- A stratum is 37 bytes (`STRATUM_BYTES`). A column's state is 28 bytes (`COLUMN_STATE_BYTES`),
+- A stratum is 41 bytes (`STRATUM_BYTES`). A column's state is 28 bytes (`COLUMN_STATE_BYTES`),
   in band 0 only.
 - A strain is known exactly where its first amount is not NaN; a bend the same.
 - A column has at most 255 strata (`MAX_STRATA`), its bands together.
@@ -209,6 +210,14 @@ axis and across it, per metre. Over 0 arched up, under 0 sagged down. The axis i
 the bend is sharper in; the sharper bend's crest or trough runs across it.
 
 Both axes are of length one, lying in the ground, in the planet's own frame.
+
+**Bed** (`Stratum::bed`). The bed a stratum is what is left of under its cell.
+
+- Two strata of one planet with the same number are one bed, whatever cells they lie under and
+  however much of it each has left.
+- 0 is what is no bed: ice, soil and loose ground. It reads as `None`.
+- The numbers are the writer's own and say nothing else. A reader joins beds across cells by
+  them and reads no order from them.
 
 **Wear** (`columns::ColumnState`). `eroded_thickness_m` is the rock taken off the top since the
 rock now at the top was last covered. `erosion_rate_m_per_my` is how fast the top is being taken
@@ -898,7 +907,7 @@ re-exported at the crate root.
 
 | Item | Does |
 |---|---|
-| `MAGIC`, `VERSION` | the file's first 8 bytes; 3 |
+| `MAGIC`, `VERSION` | the file's first 8 bytes; 4 |
 | `read_version(impl Read)` | the version a file says |
 | `Header { name, seed, radius_m }` | what precedes the sections |
 | `SectionKind::{Field, Ground, Orbit, Water, Landforms, PointLandforms, Other(u8)}` | a section's kind |
@@ -980,7 +989,7 @@ keeps no blocks.
 | Item | Is |
 |---|---|
 | `MAX_STRATA` | 255 |
-| `Stratum { material, form, traits, thickness_m, age_my, setting, event, event_age_my, strain }` | one stratum; each unknown is `None` |
+| `Stratum { material, form, traits, thickness_m, age_my, setting, event, event_age_my, strain, bed }` | one stratum; each unknown is `None`; `bed` an `Option<NonZeroU32>` |
 | `ColumnState { bend, eroded_thickness_m, erosion_rate_m_per_my }` | what a column holds beside its strata |
 | `Strain { log_shortening_along, log_shortening_across, axis }`, `Bend { curvature_along_per_m, curvature_across_per_m, axis }` | as above |
 | `Traits { stony, carbon, rust, spare }`, `Traits::MAX`, `Traits::from_byte(u8)` | a stratum's traits |
@@ -1002,6 +1011,7 @@ keeps no blocks.
 | `.materials()`, `.forms()`, `.traits()`, `.settings()`, `.events()` | stored numbers, `&[u8]` |
 | `.thicknesses_m()`, `.ages_my()`, `.event_ages_my()`, `.log_shortenings_along()`, `.log_shortenings_across()` | per stratum, `&[f32]` |
 | `.strain_axes()` | per stratum, `&[[f32; 3]]` |
+| `.beds()` | per stratum, `&[u32]`, 0 for no bed |
 | `.curvatures_along_per_m()`, `.curvatures_across_per_m()`, `.eroded_thicknesses_m()`, `.erosion_rates_m_per_my()` | per column, `&[f32]` |
 | `.bend_axes()` | per column, `&[[f32; 3]]` |
 
@@ -1406,11 +1416,15 @@ left of its province's beds, then the province's basement, of thickness not know
 worn away whole is left out. A cell whose ground is under 0 is marked sea (`is_under_sea`).
 No column carries ice yet.
 
-| Stratum | Material | Form | Thickness | Age | Setting | Event | Strain |
-|---|---|---|---|---|---|---|---|
-| soil | that of the rock under it | by that rock, `sand` under a desert | by the wear, to 1.15 m | its thickness over the wearing rate | `land` | `nothing` | 0 |
-| rock older than 150 My | the province's | `solid` | the bed's less what is worn off it | the bed's | the bed's | the older strain's, 150.0 My | the older strain |
-| rock of 150 My or younger | the province's | `solid` | the bed's less what is worn off it | the bed's | the bed's | `nothing` | 0 |
+| Stratum | Material | Form | Thickness | Age | Setting | Event | Strain | Bed |
+|---|---|---|---|---|---|---|---|---|
+| soil | that of the rock under it | by that rock, `sand` under a desert | by the wear, to 1.15 m | its thickness over the wearing rate | `land` | `nothing` | 0 | none |
+| rock older than 150 My | the province's | `solid` | the bed's less what is worn off it | the bed's | the bed's | the older strain's, 150.0 My | the older strain | the bed's |
+| rock of 150 My or younger | the province's | `solid` | the bed's less what is worn off it | the bed's | the bed's | `nothing` | 0 | the bed's |
+
+A bed's number is its province's, from 1 in the table's order, times 65,536, plus the bed's
+place in the province from 1 at the top before any wear. The basement is the bed after the
+last.
 
 **The provinces.** Six, each a list written in `test_planet/province.rs`, from no history. A
 place lies in the province whose own noise is the highest there (fractal noise of 4 layers,

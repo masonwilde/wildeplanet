@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::io;
+use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -21,8 +22,10 @@ pub const MAX_STRATA: usize = u8::MAX as usize;
 const AXIS_BYTES: usize = size_of::<[f32; 3]>();
 
 /// The bytes a stratum takes stored: its material, form, traits, setting and event a byte each,
-/// its thickness, age, event age and two strains an `f32` each, and its strain's axis.
-pub(crate) const STRATUM_BYTES: usize = 5 * size_of::<u8>() + 5 * size_of::<f32>() + AXIS_BYTES;
+/// its thickness, age, event age and two strains an `f32` each, its strain's axis, and its
+/// bed a `u32`.
+pub(crate) const STRATUM_BYTES: usize =
+    5 * size_of::<u8>() + 5 * size_of::<f32>() + AXIS_BYTES + size_of::<u32>();
 
 /// The bytes a column's own state takes stored: its two curvatures, how much is eroded and how
 /// fast an `f32` each, and its bend's axis.
@@ -155,6 +158,10 @@ pub struct Stratum {
     /// How long before the planet's present its event was.
     pub event_age_my: Option<f32>,
     pub strain: Option<Strain>,
+    /// The bed the stratum is what is left of under this cell. Two strata of one planet with
+    /// the same number are one bed, whatever cells they lie under and however much of it
+    /// each has left. None for what is no bed: ice, soil and loose ground.
+    pub bed: Option<NonZeroU32>,
 }
 
 /// What a column holds beside its strata.
@@ -331,6 +338,7 @@ pub struct Columns {
     log_shortenings_along: Vec<f32>,
     log_shortenings_across: Vec<f32>,
     strain_axes: Vec<[f32; 3]>,
+    beds: Vec<u32>,
     curvatures_along_per_m: Vec<f32>,
     curvatures_across_per_m: Vec<f32>,
     bend_axes: Vec<[f32; 3]>,
@@ -394,6 +402,7 @@ impl Columns {
             log_shortenings_along: Vec::new(),
             log_shortenings_across: Vec::new(),
             strain_axes: Vec::new(),
+            beds: Vec::new(),
             curvatures_along_per_m: Vec::new(),
             curvatures_across_per_m: Vec::new(),
             bend_axes: Vec::new(),
@@ -416,6 +425,7 @@ impl Columns {
         self.log_shortenings_along.clear();
         self.log_shortenings_across.clear();
         self.strain_axes.clear();
+        self.beds.clear();
         self.curvatures_along_per_m.clear();
         self.curvatures_across_per_m.clear();
         self.bend_axes.clear();
@@ -437,6 +447,7 @@ impl Columns {
         self.log_shortenings_along.reserve(strata);
         self.log_shortenings_across.reserve(strata);
         self.strain_axes.reserve(strata);
+        self.beds.reserve(strata);
         self.curvatures_along_per_m.reserve(columns);
         self.curvatures_across_per_m.reserve(columns);
         self.bend_axes.reserve(columns);
@@ -508,6 +519,7 @@ impl Columns {
             ));
             self.strain_axes
                 .push(stratum.strain.map_or([0.0; 3], |strain| strain.axis));
+            self.beds.push(stratum.bed.map_or(0, NonZeroU32::get));
         }
         self.end_column(state)
     }
@@ -541,7 +553,8 @@ impl Columns {
         self.log_shortenings_across
             .extend_from_slice(&from.log_shortenings_across[strata.clone()]);
         self.strain_axes
-            .extend_from_slice(&from.strain_axes[strata]);
+            .extend_from_slice(&from.strain_axes[strata.clone()]);
+        self.beds.extend_from_slice(&from.beds[strata]);
     }
 
     /// Ends the column under way with its own state, refusing more strata than a column or
@@ -668,6 +681,11 @@ impl Columns {
         &self.strain_axes
     }
 
+    /// Each stratum's bed by number, nought for what is no bed.
+    pub fn beds(&self) -> &[u32] {
+        &self.beds
+    }
+
     /// Each column's curvature along its bend's axis and across it ([`Bend`]), not a number
     /// where the bend is not known.
     pub fn curvatures_along_per_m(&self) -> &[f32] {
@@ -724,6 +742,7 @@ impl Columns {
         encode_floats(into, &self.log_shortenings_along);
         encode_floats(into, &self.log_shortenings_across);
         encode_axes(into, &self.strain_axes);
+        into.extend(self.beds.iter().flat_map(|bed| bed.to_le_bytes()));
         if with_column_state {
             encode_floats(into, &self.curvatures_along_per_m);
             encode_floats(into, &self.curvatures_across_per_m);
@@ -769,6 +788,10 @@ impl Columns {
         let log_shortenings_along = decode_floats(from, strata)?;
         let log_shortenings_across = decode_floats(from, strata)?;
         let strain_axes = decode_axes(from, strata)?;
+        let beds_len = strata
+            .checked_mul(size_of::<u32>())
+            .ok_or_else(|| malformed("cut short"))?;
+        let beds = decode_numbers(from.bytes(beds_len)?, u32::from_le_bytes);
         let state = |from: &mut ByteReader<'_>| {
             if with_column_state {
                 decode_floats(from, columns)
@@ -810,6 +833,7 @@ impl Columns {
             log_shortenings_along,
             log_shortenings_across,
             strain_axes,
+            beds,
             curvatures_along_per_m,
             curvatures_across_per_m,
             bend_axes,
@@ -902,6 +926,7 @@ impl<'a> Column<'a> {
             event: Event::from_number(columns.events[index]),
             event_age_my: none_if_nan(columns.event_ages_my[index]),
             strain,
+            bed: NonZeroU32::new(columns.beds[index]),
         }
     }
 
@@ -1021,6 +1046,7 @@ pub(crate) mod tests {
                 log_shortening_across: -0.1,
                 axis: [0.0, 0.6, 0.8],
             }),
+            bed: NonZeroU32::new(70_003),
             ..Stratum::default()
         }
     }
@@ -1158,6 +1184,7 @@ pub(crate) mod tests {
         encode_floats(&mut bytes, &[f32::NAN; 2]);
         bytes.extend([0, 0]);
         encode_floats(&mut bytes, &[f32::NAN; 6]);
+        bytes.extend([0; size_of::<u32>()]);
         assert_eq!(bytes.len(), STRATUM_BYTES);
         bytes
     }
